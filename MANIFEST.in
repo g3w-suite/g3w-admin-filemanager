@@ -1,0 +1,5 @@
+include README.md
+recursive-include filemanager/static *
+recursive-include filemanager/templates *
+prune filemanager/tests
+prune filemanager/static/RichFilemanager/scripts/toast/tests
