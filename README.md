@@ -22,8 +22,7 @@ G3WADMIN_LOCAL_MORE_APPS = [
 ]
 ```
 
-Optionally set `FILEMANAGER_ROOT_PATH` to the data directory; it defaults to
-`DATASOURCE_PATH`. `FILEMANAGER_MAX_UPLOAD_N_FILES` defaults to 10.
+Optionally set `FILEMANAGER_ROOT_PATH` to the data directory; it defaults to `DATASOURCE_PATH`. `FILEMANAGER_MAX_UPLOAD_N_FILES` defaults to 10.
 
 Run `manage.py collectstatic` and `manage.py sitetree_resync_apps filemanager`.
 
