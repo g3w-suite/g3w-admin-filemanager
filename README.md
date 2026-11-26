@@ -1,6 +1,6 @@
 # G3W-ADMIN-FILEMANAGER
 
-[![PyPI version](https://img.shields.io/pypi/v/g3w-admin-qtimeseries)](https://pypi.org/project/g3w-admin-qtimeseries/)
+[![PyPI version](https://img.shields.io/pypi/v/g3w-admin-filemanager)](https://pypi.org/project/g3w-admin-filemanager/)
 
 File management for G3W-SUITE.
 
