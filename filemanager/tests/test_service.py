@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 import py7zr
 from django.core.files.base import ContentFile
@@ -107,6 +108,85 @@ class FileManagerServiceTests(SimpleTestCase):
             "nested/from-7z.txt",
         )
 
+    def test_extract_preserves_empty_directories(self):
+        with zipfile.ZipFile(self.root / "empty.zip", "w") as archive:
+            archive.writestr("empty/nested/", "")
+        self.service.extract_archive("empty.zip")
+        self.assertTrue((self.root / "empty" / "nested").is_dir())
+
+        with tarfile.open(self.root / "empty.tar", "w") as archive:
+            info = tarfile.TarInfo("tar-empty")
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        self.service.extract_archive("empty.tar")
+        self.assertTrue((self.root / "tar-empty").is_dir())
+
+        (self.root / "source-empty").mkdir()
+        with py7zr.SevenZipFile(self.root / "empty.7z", "w") as archive:
+            archive.write(self.root / "source-empty", "seven-empty")
+        self.service.extract_archive("empty.7z")
+        self.assertTrue((self.root / "seven-empty").is_dir())
+
+        (self.root / "occupied").write_text("original")
+        with zipfile.ZipFile(self.root / "conflict-empty.zip", "w") as archive:
+            archive.writestr("occupied/nested/", "")
+        with self.assertRaises(EntryConflictError):
+            self.service.extract_archive("conflict-empty.zip")
+        self.assertEqual((self.root / "occupied").read_text(), "original")
+
+    def test_extract_restores_overwritten_files_after_failure(self):
+        for name in ("a.txt", "b.txt"):
+            (self.root / name).write_text("old " + name)
+        with zipfile.ZipFile(self.root / "bundle.zip", "w") as archive:
+            archive.writestr("a.txt", "new a")
+            archive.writestr("b.txt", "new b")
+        link = os.link
+
+        def fail_second(source, target):
+            if Path(target).name == "b.txt":
+                raise OSError("disk failure")
+            return link(source, target)
+
+        with patch("filemanager.service.os.link", side_effect=fail_second):
+            with self.assertRaises(OSError):
+                self.service.extract_archive("bundle.zip", overwrite=True)
+        self.assertEqual((self.root / "a.txt").read_text(), "old a.txt")
+        self.assertEqual((self.root / "b.txt").read_text(), "old b.txt")
+        self.assertEqual(list(self.root.glob(".fb-extract-backup-*")), [])
+
+    def test_extract_preserves_backup_if_restore_fails(self):
+        (self.root / "a.txt").write_text("original")
+        with zipfile.ZipFile(self.root / "bundle.zip", "w") as archive:
+            archive.writestr("a.txt", "new")
+        replace = os.replace
+
+        def fail_restore(source, target):
+            if Path(source).parent.name.startswith(".fb-extract-backup-"):
+                raise OSError("restore failed")
+            return replace(source, target)
+
+        with patch("filemanager.service.os.link", side_effect=OSError("write failed")), \
+             patch("filemanager.service.os.replace", side_effect=fail_restore):
+            with self.assertRaisesRegex(OSError, "backup remains at"):
+                self.service.extract_archive("bundle.zip", overwrite=True)
+        backups = list(self.root.glob(".fb-extract-backup-*/0"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "original")
+
+    def test_extract_does_not_overwrite_concurrent_file(self):
+        with zipfile.ZipFile(self.root / "bundle.zip", "w") as archive:
+            archive.writestr("a.txt", "archive")
+        link = os.link
+
+        def concurrent_create(source, target):
+            Path(target).write_text("concurrent")
+            return link(source, target)
+
+        with patch("filemanager.service.os.link", side_effect=concurrent_create):
+            with self.assertRaises(EntryConflictError):
+                self.service.extract_archive("bundle.zip")
+        self.assertEqual((self.root / "a.txt").read_text(), "concurrent")
+
     def test_symlink_escape_outside_root_blocked(self):
         with tempfile.TemporaryDirectory() as outside_dir:
             secret = Path(outside_dir) / "secret.txt"
@@ -130,6 +210,27 @@ class FileManagerServiceTests(SimpleTestCase):
                 self.service.read_text("escape.txt")
             with self.assertRaises(InvalidPathError):
                 self.service.normalize_rel_path("broken_escape.txt")
+
+    def test_copy_folder_does_not_follow_external_symlinks(self):
+        (self.root / "source").mkdir()
+        (self.root / "target").mkdir()
+        with tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "secret.txt").write_text("outside")
+            try:
+                (self.root / "source" / "link").symlink_to(outside, target_is_directory=True)
+            except OSError as exc:
+                if getattr(exc, "winerror", None) == 1314:
+                    self.skipTest("Creating symlinks requires Windows developer mode")
+                raise
+            self.service.transfer(["source"], "target", mode="copy")
+            self.assertTrue((self.root / "target" / "source" / "link").is_symlink())
+            self.assertEqual(self.service.list_dir("target/source")["entries"], [])
+
+        (self.root / "target" / "source" / "internal").symlink_to(
+            self.root / "source", target_is_directory=True
+        )
+        self.service.delete(["target/source/internal"])
+        self.assertTrue((self.root / "source").is_dir())
 
     def test_hidden_entries_filtered_from_listing_and_tree(self):
         (self.root / ".git").mkdir()
@@ -217,6 +318,27 @@ class FileManagerServiceTests(SimpleTestCase):
         with self.assertRaises(FileTooLargeError):
             svc.upload_files("", [SimpleUploadedFile("big.txt", b"123456")])
 
+    def test_upload_race_respects_rename_and_skip(self):
+        original_exists = self.service._entry_exists
+        for strategy in ("rename", "skip"):
+            name = strategy + ".txt"
+
+            def concurrent_create(path):
+                exists = original_exists(path)
+                if path == name and not exists:
+                    (self.root / path).write_text("concurrent")
+                return exists
+
+            with self.subTest(strategy=strategy), \
+                 patch.object(self.service, "_entry_exists", side_effect=concurrent_create):
+                result = self.service.upload_files(
+                    "", [SimpleUploadedFile(name, b"uploaded")], conflict=strategy
+                )
+            self.assertEqual((self.root / name).read_text(), "concurrent")
+            self.assertEqual(result[0]["status"], "renamed" if strategy == "rename" else "skipped")
+            if strategy == "rename":
+                self.assertEqual((self.root / result[0]["path"]).read_text(), "uploaded")
+
     def test_transfer_move_copy_and_cycle_guard(self):
         self.service.create_folder("", "src")
         self.service.create_folder("src", "nested")
@@ -237,6 +359,135 @@ class FileManagerServiceTests(SimpleTestCase):
         self.assertFalse((self.root / "src" / "nested").exists())
         self.assertTrue((self.root / "dst" / "nested" / "a.txt").exists())
 
+    def test_transfer_checks_all_conflicts_before_moving(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "src" / name).write_text(name)
+        (self.root / "dst" / "b.txt").write_text("existing")
+        with self.assertRaises(EntryConflictError):
+            self.service.transfer(["src/a.txt", "src/b.txt"], "dst", mode="move")
+        self.assertTrue((self.root / "src" / "a.txt").exists())
+        self.assertFalse((self.root / "dst" / "a.txt").exists())
+
+    def test_transfer_reserves_names_when_renaming_multiple_sources(self):
+        for folder in ("one", "two", "dst"):
+            (self.root / folder).mkdir()
+        (self.root / "one" / "item.txt").write_text("one")
+        (self.root / "two" / "item.txt").write_text("two")
+        self.service.transfer(
+            ["one/item.txt", "two/item.txt"], "dst", mode="copy", conflict="rename"
+        )
+        self.assertEqual((self.root / "dst" / "item.txt").read_text(), "one")
+        self.assertEqual((self.root / "dst" / "item (1).txt").read_text(), "two")
+
+    def test_transfer_rejects_overlapping_sources_and_targets(self):
+        (self.root / "src" / "folder").mkdir(parents=True)
+        (self.root / "dst" / "folder").mkdir(parents=True)
+        (self.root / "src" / "folder" / "item.txt").write_text("source")
+        (self.root / "dst" / "folder" / "item.txt").write_text("destination")
+        for paths in (
+            ["src/folder", "src/folder/item.txt"],
+            ["src/folder", "src/folder"],
+            ["src/folder", "dst/folder/item.txt"],
+        ):
+            with self.subTest(paths=paths), self.assertRaises(InvalidPathError):
+                self.service.transfer(paths, "dst", mode="move", conflict="overwrite")
+        self.assertEqual((self.root / "src" / "folder" / "item.txt").read_text(), "source")
+        self.assertEqual((self.root / "dst" / "folder" / "item.txt").read_text(), "destination")
+
+    def test_transfer_overwrite_preserves_original_if_copy_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        (self.root / "src" / "a.txt").write_text("new")
+        (self.root / "dst" / "a.txt").write_text("original")
+        with patch.object(self.service, "_copy_single", side_effect=OSError("copy failed")):
+            with self.assertRaises(OSError):
+                self.service.transfer(["src/a.txt"], "dst", mode="copy", conflict="overwrite")
+        self.assertEqual((self.root / "dst" / "a.txt").read_text(), "original")
+        self.service.transfer(["src/a.txt"], "dst", mode="move", conflict="overwrite")
+        self.assertEqual((self.root / "dst" / "a.txt").read_text(), "new")
+        self.assertFalse((self.root / "src" / "a.txt").exists())
+
+        (self.root / "src" / "folder").mkdir()
+        (self.root / "dst" / "folder").mkdir()
+        (self.root / "src" / "folder" / "new.txt").write_text("new")
+        (self.root / "dst" / "folder" / "old.txt").write_text("old")
+        self.service.transfer(["src/folder"], "dst", mode="copy", conflict="overwrite")
+        self.assertTrue((self.root / "dst" / "folder" / "new.txt").exists())
+        self.assertFalse((self.root / "dst" / "folder" / "old.txt").exists())
+
+        (self.root / "outer" / "inner" / "outer").mkdir(parents=True)
+        with self.assertRaises(InvalidPathError):
+            self.service.transfer(["outer/inner/outer"], "", mode="copy", conflict="overwrite")
+
+    def test_transfer_overwrite_restores_destination_if_commit_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        (self.root / "src" / "a.txt").write_text("new")
+        (self.root / "dst" / "a.txt").write_text("original")
+        replace = os.replace
+        calls = 0
+
+        def fail_commit(source, target):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("commit failed")
+            return replace(source, target)
+
+        with patch("filemanager.service.os.replace", side_effect=fail_commit):
+            with self.assertRaises(OSError):
+                self.service.transfer(["src/a.txt"], "dst", mode="copy", conflict="overwrite")
+        self.assertEqual((self.root / "dst" / "a.txt").read_text(), "original")
+
+    def test_transfer_overwrite_preserves_backup_if_rollback_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        (self.root / "src" / "a.txt").write_text("new")
+        (self.root / "dst" / "a.txt").write_text("original")
+        replace = os.replace
+        calls = 0
+
+        def fail_commit_and_restore(source, target):
+            nonlocal calls
+            calls += 1
+            if calls >= 2:
+                raise OSError("replacement failed")
+            return replace(source, target)
+
+        with patch("filemanager.service.os.replace", side_effect=fail_commit_and_restore):
+            with self.assertRaisesRegex(OSError, "backup remains at"):
+                self.service.transfer(["src/a.txt"], "dst", mode="copy", conflict="overwrite")
+        backups = list((self.root / "dst").glob(".fb-transfer-*/backup"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "original")
+        self.assertEqual((self.root / "src" / "a.txt").read_text(), "new")
+
+    def test_move_overwrite_preserves_backup_if_source_removal_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        (self.root / "src" / "a.txt").write_text("new")
+        (self.root / "dst" / "a.txt").write_text("original")
+        with patch.object(self.service, "_delete_single", side_effect=OSError("delete failed")):
+            with self.assertRaisesRegex(OSError, "backup remains at"):
+                self.service.transfer(["src/a.txt"], "dst", mode="move", conflict="overwrite")
+        backups = list((self.root / "dst").glob(".fb-transfer-*/backup"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "original")
+        self.assertEqual((self.root / "dst" / "a.txt").read_text(), "new")
+
+    def test_file_overwrite_preserves_permissions(self):
+        if os.name == "nt":
+            self.skipTest("POSIX permission bits are not available on Windows")
+        path = self.root / "report.txt"
+        path.write_text("original")
+        path.chmod(0o644)
+        self.service.write_text("report.txt", "edited")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+        self.service.upload_files("", [SimpleUploadedFile("report.txt", b"upload")], "overwrite")
+        self.assertEqual(path.stat().st_mode & 0o777, 0o644)
+
     def test_text_editor_read_write_and_binary_guard(self):
         self.service.create_file("", "app.py", "print('v1')\n")
         loaded = self.service.read_text("app.py")
@@ -252,6 +503,12 @@ class FileManagerServiceTests(SimpleTestCase):
         (self.root / "image.png").write_bytes(b"PNGDATA")
         with self.assertRaises(UnsupportedOperationError):
             self.service.read_text("image.png")
+
+    def test_read_non_editable_text_without_allowing_writes(self):
+        (self.root / "source.c").write_text("int main() {}", encoding="utf-8")
+        self.assertEqual(self.service.read_text("source.c")["content"], "int main() {}")
+        with self.assertRaises(UnsupportedOperationError):
+            self.service.write_text("source.c", "replacement")
 
     def test_download_inline_allowlist(self):
         (self.root / "pic.png").write_bytes(b"png")
@@ -301,6 +558,12 @@ class FileManagerServiceTests(SimpleTestCase):
         with self.assertRaises(FileTooLargeError):
             limited_svc.build_zip_stream(["bundle"])
 
+    def test_zip_download_preserves_empty_directories(self):
+        (self.root / "bundle" / "empty").mkdir(parents=True)
+        stream, _ = self.service.build_zip_stream(["bundle"])
+        with stream, zipfile.ZipFile(stream) as archive:
+            self.assertEqual(archive.namelist(), ["bundle/empty/"])
+
     @override_settings(FILEMANAGER_READ_ONLY=True)
     def test_read_only_blocks_mutations(self):
         ro_svc = FileManagerService(root_dir=self.root)
@@ -316,10 +579,23 @@ class FileManagerServiceTests(SimpleTestCase):
         listing = svc.list_dir("folder")
         self.assertEqual([e["name"] for e in listing["entries"]], ["hello.txt"])
         self.assertEqual(svc.read_text("folder/hello.txt")["content"], "from memory")
-        svc.write_text("folder/hello.txt", "updated memory")
-        self.assertEqual(svc.read_text("folder/hello.txt")["content"], "updated memory")
+        with self.assertRaises(UnsupportedOperationError):
+            svc.write_text("folder/hello.txt", "updated memory")
+        self.assertEqual(svc.read_text("folder/hello.txt")["content"], "from memory")
         svc.transfer(["folder/hello.txt"], "", mode="copy")
-        self.assertEqual(svc.read_text("hello.txt")["content"], "updated memory")
+        self.assertEqual(svc.read_text("hello.txt")["content"], "from memory")
         svc.delete(["hello.txt"])
         with self.assertRaises(EntryNotFoundError):
             svc.read_text("hello.txt")
+
+    def test_storage_overwrite_does_not_remove_existing_files(self):
+        mem = InMemoryStorage()
+        mem.save("source/report.txt", ContentFile(b"new"))
+        mem.save("target/report.txt", ContentFile(b"original"))
+        svc = FileManagerService(storage=mem)
+        with self.assertRaises(UnsupportedOperationError):
+            svc.transfer(["source/report.txt"], "target", mode="copy", conflict="overwrite")
+        with self.assertRaises(UnsupportedOperationError):
+            svc.upload_files("target", [SimpleUploadedFile("report.txt", b"new")], "overwrite")
+        with mem.open("target/report.txt", "rb") as file:
+            self.assertEqual(file.read(), b"original")

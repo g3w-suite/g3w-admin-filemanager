@@ -962,8 +962,24 @@
   background: var(--fb-surface);
 }
 
+.fb-app .fb-folder-picker .fb-tree-node {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.fb-app .fb-folder-picker .fb-tree-node.is-active {
+  background: var(--fb-primary-soft);
+}
+
+.fb-app .fb-folder-picker .fb-tree-node:hover {
+  background: var(--fb-primary-soft-alt);
+}
+
 /* Graphical Upload Modal */
 .fb-app .fb-upload-zone {
+  width: 100%;
   border: 2px dashed var(--fb-border-teal-strong);
   border-radius: var(--fb-radius);
   background: var(--fb-surface);

@@ -705,6 +705,18 @@ msgstr "Nessun file inviato nel campo 'files'."
 msgid "Action must be 'save' or 'create'."
 msgstr "L'azione deve essere 'save' o 'create'."
 
+msgid "Overwriting existing entries requires filesystem storage."
+msgstr "La sovrascrittura di elementi esistenti richiede uno storage basato sul filesystem."
+
+msgid "Cannot overwrite a parent of the source."
+msgstr "Non è possibile sovrascrivere una cartella che contiene la sorgente."
+
+msgid "Source paths must not overlap."
+msgstr "I percorsi sorgente non devono sovrapporsi."
+
+msgid "Transfer targets must not overlap other sources."
+msgstr "Le destinazioni del trasferimento non devono sovrapporsi ad altre sorgenti."
+
 #~ msgid "If exists: Rename"
 #~ msgstr "Se esiste: Rinomina"
 

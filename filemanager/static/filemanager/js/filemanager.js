@@ -4,103 +4,6 @@
 
   const INTERNAL_DRAG_TYPE = "application/x-g3w-filemanager";
 
-  const DEFAULT_I18N = {
-    requestError: "Request failed.",
-    operationFailed: "Operation failed.",
-    refreshed: "View refreshed.",
-    colName: "Name",
-    colSize: "Size",
-    colModified: "Modified",
-    colActions: "Actions",
-    emptySearch: "No items match your search.",
-    emptyFolder: "Empty folder. Drag and drop files here or create a new folder.",
-    folderLabel: "Folder",
-    actionsTitle: "Actions",
-    statusFolders: "{count} folders",
-    statusFiles: "{count} files",
-    statusSelected: "{count} selected",
-    ctxOpenEdit: "Open / Edit",
-    ctxOpenPreview: "Open / Preview",
-    ctxDownload: "Download",
-    ctxDownloadZip: "Download as ZIP",
-    ctxRename: "Rename",
-    ctxMoveTo: "Move to...",
-    ctxCopyTo: "Copy to...",
-    ctxDelete: "Delete",
-    ctxRefresh: "Refresh view",
-    ctxNewFolder: "New folder",
-    ctxNewFile: "New text file",
-    ctxUpload: "Upload files...",
-    uploadingFiles: "Uploading {count} file(s)...",
-    uploadedSummary: "Uploaded {uploaded} file(s).",
-    uploadedSkippedSummary: "Uploaded {uploaded} file(s) ({skipped} skipped).",
-    uploadError: "Upload failed.",
-    invalidServerResponse: "Invalid server response.",
-    networkUploadError: "Network error during upload.",
-    zipError: "Failed to build ZIP archive.",
-    download: "Download",
-    downloadPdf: "Download PDF",
-    unsavedConfirm: "You have unsaved changes. Close anyway?",
-    unsavedBadge: "● Unsaved",
-    fileSaved: "File saved.",
-    saveShortcut: "Save (Ctrl+S)",
-    newFolderTitle: "New folder",
-    newFolderLabel: "Folder name",
-    create: "Create",
-    folderCreated: "Folder created.",
-    newFileTitle: "New text file",
-    newFileLabel: "File name (e.g. notes.txt, config.json)",
-    createAndOpen: "Create & open",
-    fileCreated: "File created.",
-    renameTitle: "Rename",
-    newNameLabel: "New name",
-    itemRenamed: "Item renamed.",
-    cancel: "Cancel",
-    moveTitle: "Move items",
-    copyTitle: "Copy items",
-    selectDestination: "Select destination folder for {count} item(s):",
-    ifExistsDestination: "If already exists in destination:",
-    conflictFail: "Stop",
-    conflictRename: "Auto-rename",
-    conflictOverwrite: "Overwrite",
-    moveHere: "Move here",
-    copyHere: "Copy here",
-    itemsMoved: "Items moved.",
-    itemsCopied: "Items copied.",
-    confirmDeleteTitle: "Confirm deletion",
-    confirmDeletePrompt: "Permanently delete {count} item(s)?",
-    folderAndContents: "folder and contents",
-    andMoreItems: "... and {count} more",
-    deletePermanently: "Delete permanently",
-    deleteCompleted: "Deletion completed.",
-    uploadModalTitle: "Upload files",
-    uploadTargetLabel: "Destination:",
-    uploadDropzoneTitle: "Drag & drop files here or click to select",
-    uploadDropzoneHint: "Max file size: {size}",
-    uploadIfExists: "If a file already exists:",
-    uploadOptRename: "Rename",
-    uploadOptOverwrite: "Overwrite / Reload",
-    uploadOptSkip: "Skip",
-    uploadStart: "Start upload ({count})",
-    uploadClear: "Clear",
-    uploadClose: "Close",
-    uploadStatusPending: "Ready",
-    uploadStatusUploading: "Uploading...",
-    uploadStatusUploaded: "Uploaded",
-    uploadStatusRenamed: "Renamed",
-    uploadStatusOverwritten: "Overwritten",
-    uploadStatusSkipped: "Skipped",
-    uploadStatusError: "Error",
-    uploadTooLarge: "Exceeds max size",
-    uploadInProgressConfirm: "An upload is still in progress. Close anyway?",
-    removeFromQueue: "Remove",
-    ctxExtractHere: "Extract here",
-    extractTitle: "Extract archive",
-    confirmExtract: "Extract '{name}' in its current folder?",
-    overwriteExisting: "Overwrite existing files",
-    extractCompleted: "Archive extracted.",
-  };
-
   const ICONS = {
     "arrow-left": '<svg viewBox="0 0 24 24"><path d="M19 12H5"/><path d="m12 19-7-7 7-7"/></svg>',
     "arrow-up": '<svg viewBox="0 0 24 24"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>',
@@ -214,7 +117,7 @@
     constructor(rootEl, config) {
       this.root = rootEl;
       this.config = config;
-      this.i18n = Object.assign({}, DEFAULT_I18N, config.i18n || {});
+      this.i18n = config.i18n;
       this.state = {
         currentPath: "",
         parentPath: null,
@@ -244,7 +147,7 @@
     }
 
     t(key, params = {}) {
-      let text = this.i18n[key] || DEFAULT_I18N[key] || key;
+      let text = this.i18n[key] || key;
       Object.entries(params).forEach(([k, v]) => {
         text = text.replace(new RegExp("\\{" + k + "\\}", "g"), String(v));
       });
@@ -382,6 +285,22 @@
       this.el.modal.addEventListener("click", (e) => {
         if (e.target === this.el.modal) this.closeModal();
       });
+      this.el.modal.addEventListener("keydown", (e) => {
+        if (e.key !== "Tab") return;
+        const focusable = Array.from(this.el.modal.querySelectorAll(
+          'button:not([disabled]), input:not([disabled]):not([type="hidden"]):not([hidden]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+        )).filter((el) => el.getClientRects().length);
+        if (!focusable.length) return;
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      });
 
       // Keyboard shortcuts
       document.addEventListener("keydown", (e) => {
@@ -457,6 +376,7 @@
     // Directory & tree loading
     // ------------------------------------------------------------------
     async loadDirectory(path, { pushHistory = true } = {}) {
+      const requestId = this.directoryRequestId = (this.directoryRequestId || 0) + 1;
       try {
         if (path !== this.state.currentPath) {
           clearTimeout(this.searchTimer);
@@ -472,6 +392,7 @@
           order: this.state.sortOrder,
           q: this.state.query,
         });
+        if (requestId !== this.directoryRequestId) return;
         this.state.currentPath = data.path;
         this.state.parentPath = data.parent;
         this.state.breadcrumbs = data.breadcrumbs;
@@ -486,7 +407,7 @@
         this._syncSelectionUI();
         this._highlightActiveTreeNode();
       } catch (err) {
-        this.toast(err.message, "error");
+        if (requestId === this.directoryRequestId) this.toast(err.message, "error");
       }
     }
 
@@ -1090,10 +1011,10 @@
       return "text";
     }
 
-    _uploadSingleFileXhr(file, conflictMode, onProgress) {
+    _uploadSingleFileXhr(file, conflictMode, targetPath, onProgress) {
       return new Promise((resolve, reject) => {
         const formData = new FormData();
-        formData.append("path", this.state.currentPath);
+        formData.append("path", targetPath);
         formData.append("conflict", conflictMode);
         formData.append("files", file);
 
@@ -1132,6 +1053,7 @@
     openUploadModal(initialFiles = []) {
       if (this.config.readOnly) return;
 
+      const targetPath = this.state.currentPath;
       const queue = [];
       let conflictMode = "rename";
       let isUploading = false;
@@ -1256,7 +1178,7 @@
           item.progress = 0;
           renderQueue();
           try {
-            const res = await this._uploadSingleFileXhr(item.file, conflictMode, (pct) => {
+            const res = await this._uploadSingleFileXhr(item.file, conflictMode, targetPath, (pct) => {
               item.progress = pct;
               renderQueue();
             });
@@ -1302,7 +1224,7 @@
           pill.textContent =
             this.t("uploadTargetLabel") +
             " " +
-            (this.state.currentPath ? rootName + " / " + this.state.currentPath : rootName);
+            (targetPath ? rootName + " / " + targetPath : rootName);
           hdr.appendChild(pill);
         },
         buildBody: (body) => {
@@ -1316,16 +1238,17 @@
           });
           body.appendChild(filePicker);
 
-          const zone = document.createElement("div");
+          const zone = document.createElement("button");
+          zone.type = "button";
           zone.className = "fb-upload-zone";
           zone.appendChild(svgSpan("upload", "fb-icon-lg"));
 
-          const titleEl = document.createElement("div");
+          const titleEl = document.createElement("span");
           titleEl.className = "fb-upload-zone-title";
           titleEl.textContent = this.t("uploadDropzoneTitle");
           zone.appendChild(titleEl);
 
-          const hintEl = document.createElement("div");
+          const hintEl = document.createElement("span");
           hintEl.className = "fb-upload-zone-hint";
           hintEl.textContent = this.t("uploadDropzoneHint", {
             size: formatBytes(this.config.maxUploadSize),
@@ -1495,6 +1418,7 @@
     // Modals: Preview, Editor, Mkdir, New File, Rename, Transfer, Delete
     // ------------------------------------------------------------------
     _openModal({ title, large = false, guard = null, buildBody, buildFooter, buildHeaderActions }) {
+      if (this.el.modal.hidden) this.modalTrigger = document.activeElement;
       this.state.modalGuard = guard;
       this.el.modalDialog.className = "fb-modal-dialog" + (large ? " fb-modal-lg" : "");
       this.el.modalTitle.textContent = title;
@@ -1507,6 +1431,7 @@
       if (buildFooter) buildFooter(this.el.modalFooter);
 
       this.el.modal.hidden = false;
+      this.el.modalClose.focus();
     }
 
     closeModal(force = false) {
@@ -1519,6 +1444,7 @@
       this.el.modalBody.innerHTML = "";
       this.el.modalFooter.innerHTML = "";
       this.el.modalHeaderActions.innerHTML = "";
+      if (this.modalTrigger && document.body.contains(this.modalTrigger)) this.modalTrigger.focus();
     }
 
     _openImageModal(entry) {
@@ -1812,8 +1738,10 @@
 
             const renderNodes = (nodes, depth) => {
               nodes.forEach((n) => {
-                const row = document.createElement("div");
+                const row = document.createElement("button");
+                row.type = "button";
                 row.className = "fb-tree-node" + (destination === n.path ? " is-active" : "");
+                row.setAttribute("aria-pressed", destination === n.path ? "true" : "false");
                 row.style.paddingLeft = 8 + depth * 16 + "px";
                 row.appendChild(svgSpan("folder"));
                 const lbl = document.createElement("span");
@@ -1824,8 +1752,10 @@
                   destination = n.path;
                   picker.querySelectorAll(".fb-tree-node").forEach((el) => {
                     el.classList.remove("is-active");
+                    el.setAttribute("aria-pressed", "false");
                   });
                   row.classList.add("is-active");
+                  row.setAttribute("aria-pressed", "true");
                 });
                 picker.appendChild(row);
                 if (n.children && n.children.length) {

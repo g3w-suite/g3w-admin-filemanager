@@ -48,7 +48,7 @@ The browser accepts these optional settings:
 | `FILEMANAGER_BLOCKED_EXTENSIONS` | empty | Blocked upload extensions |
 | `FILEMANAGER_EDITABLE_EXTENSIONS` | text/code extensions | Editable file extensions |
 | `FILEMANAGER_HIDDEN_PATTERNS` | `[".*", "__pycache__"]` | Glob patterns excluded from access |
-| `FILEMANAGER_ZIP_MAX_FILES` | `500` | Maximum files in ZIP downloads and archive extraction |
+| `FILEMANAGER_ZIP_MAX_FILES` | `500` | Maximum files in ZIP downloads or entries in archive extraction |
 | `FILEMANAGER_ZIP_MAX_SIZE` | 200 MB | Maximum uncompressed archive size, in bytes |
 | `FILEMANAGER_ROOT_LABEL` | `"Root"` | Root label |
 | `FILEMANAGER_BASE_TEMPLATE` | automatically detected | Template to extend |
@@ -56,6 +56,16 @@ The browser accepts these optional settings:
 | `FILEMANAGER_G3W_MODE` | automatically detected | Override G3W role checks for standalone or test use |
 
 `FILEMANAGER_MAX_UPLOAD_N_FILES` is no longer used.
+
+To avoid data loss, overwriting existing files or folders is supported only with
+filesystem-backed storage. Other storage backends reject overwrite operations.
+Local non-overwriting uploads and archive extraction require a filesystem that
+supports hard links. If extraction rollback fails, backups remain in a hidden
+`.fb-extract-backup-*` directory for an administrator to recover.
+ZIP downloads preserve empty directories. Copies of folders preserve symbolic
+links without following them; links outside the configured root remain inaccessible.
+Transfers check conflicts before starting, but an I/O failure can still leave a
+multi-item transfer partially completed.
 
 ### Browser tests
 

@@ -8,6 +8,7 @@ import mimetypes
 import os
 import posixpath
 import shutil
+import stat
 import tarfile
 import tempfile
 import zipfile
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Iterable
 
 import py7zr
+from django.conf import settings
 from django.core.files.base import ContentFile
 from django.core.files.storage import FileSystemStorage, Storage
 from django.utils.translation import gettext as _
@@ -25,6 +27,7 @@ from .conf import FileManagerConfigData, resolve_storage
 from .exceptions import (
     EntryConflictError,
     EntryNotFoundError,
+    FileManagerError,
     FileTooLargeError,
     InvalidPathError,
     PermissionDeniedError,
@@ -433,7 +436,12 @@ class FileManagerService:
         if len(encoded) > self.config.max_edit_size:
             raise FileTooLargeError(_("File content exceeds maximum editable size."))
 
-        self._save_exact_bytes(target_rel, encoded, overwrite=False)
+        try:
+            self._save_exact_bytes(target_rel, encoded, overwrite=False)
+        except FileExistsError as exc:
+            raise EntryConflictError(
+                _("'%(name)s' already exists.") % {"name": file_name}
+            ) from exc
         return self._build_entry_summary(target_rel, is_dir=False)
 
     def upload_files(
@@ -483,7 +491,26 @@ class FileManagerService:
                 elif conflict == "overwrite":
                     status = "overwritten"
 
-            self._save_uploaded_file(target_rel, uploaded, overwrite=(conflict == "overwrite"))
+            skipped = False
+            while True:
+                try:
+                    self._save_uploaded_file(
+                        target_rel, uploaded, overwrite=(conflict == "overwrite")
+                    )
+                    break
+                except FileExistsError as exc:
+                    if conflict == "skip":
+                        results.append({"name": safe_name, "path": target_rel, "status": "skipped"})
+                        skipped = True
+                        break
+                    if conflict != "rename":
+                        raise EntryConflictError(
+                            _("'%(name)s' already exists.") % {"name": safe_name}
+                        ) from exc
+                    target_rel = self._unique_rel_path(parent_norm, safe_name)
+                    status = "renamed"
+            if skipped:
+                continue
             entry = self._build_entry_summary(target_rel, is_dir=False)
             entry["status"] = status
             results.append(entry)
@@ -536,13 +563,18 @@ class FileManagerService:
             with self.storage.open(archive_rel, "rb") as source:
                 with zipfile.ZipFile(source) as archive:
                     entries = []
+                    directories = []
                     for info in archive.infolist():
                         member = self._validate_archive_member_name(
                             info.filename, bool(info.external_attr >> 16 & 0o170000 == 0o120000)
                         )
-                        if not info.is_dir():
+                        if info.is_dir():
+                            directories.append(member)
+                        else:
                             entries.append((member, info.file_size, info))
-                    self._validate_archive_members(entries)
+                    self._validate_archive_members(entries, directories)
+                    for directory in directories:
+                        (staging / Path(*directory.split("/"))).mkdir(parents=True, exist_ok=True)
                     for member, _, info in entries:
                         target = staging / Path(*member.split("/"))
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -559,13 +591,18 @@ class FileManagerService:
             with self.storage.open(archive_rel, "rb") as source:
                 with tarfile.open(fileobj=source, mode="r:*") as archive:
                     entries = []
+                    directories = []
                     for info in archive:
                         member = self._validate_archive_member_name(
                             info.name, not (info.isfile() or info.isdir())
                         )
-                        if info.isfile():
+                        if info.isdir():
+                            directories.append(member)
+                        elif info.isfile():
                             entries.append((member, info.size, info))
-                    self._validate_archive_members(entries)
+                    self._validate_archive_members(entries, directories)
+                    for directory in directories:
+                        (staging / Path(*directory.split("/"))).mkdir(parents=True, exist_ok=True)
                     for member, _, info in entries:
                         target = staging / Path(*member.split("/"))
                         target.parent.mkdir(parents=True, exist_ok=True)
@@ -582,16 +619,21 @@ class FileManagerService:
     def _extract_7z(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
         try:
             with py7zr.SevenZipFile(self._local_path(archive_rel), mode="r") as archive:
+                infos = archive.list()
                 entries = [
                     (
                         self._validate_archive_member_name(info.filename, info.is_symlink),
                         info.uncompressed,
                         None,
                     )
-                    for info in archive.list()
+                    for info in infos
                     if not info.is_directory
                 ]
-                self._validate_archive_members(entries)
+                directories = [
+                    self._validate_archive_member_name(info.filename, info.is_symlink)
+                    for info in infos if info.is_directory
+                ]
+                self._validate_archive_members(entries, directories)
                 archive.extract(path=staging)
             members = []
             for member, _, _ in entries:
@@ -630,20 +672,24 @@ class FileManagerService:
             destination.write(chunk)
         return written
 
-    def _validate_archive_members(self, members: list[tuple[str, int, object]]) -> None:
-        if not members:
+    def _validate_archive_members(
+        self, members: list[tuple[str, int, object]], directories: list[str]
+    ) -> None:
+        if not members and not directories:
             raise UnsupportedOperationError(_("Archive contains no files."))
         paths = [member for member, _, _ in members]
         if len(paths) != len(set(paths)):
             raise InvalidPathError(_("Archive contains duplicate entries."))
         file_paths = set(paths)
-        for member in file_paths:
+        for member in file_paths | set(directories):
+            if member in file_paths and member in directories:
+                raise InvalidPathError(_("Archive contains conflicting file paths."))
             parent = posixpath.dirname(member)
             while parent:
                 if parent in file_paths:
                     raise InvalidPathError(_("Archive contains conflicting file paths."))
                 parent = posixpath.dirname(parent)
-        if len(paths) > self.config.zip_max_files:
+        if len(paths) + len(directories) > self.config.zip_max_files:
             raise FileTooLargeError(
                 _("Archive exceeds maximum file limit (%(limit)s).")
                 % {"limit": self.config.zip_max_files}
@@ -662,6 +708,7 @@ class FileManagerService:
         overwrite: bool,
     ) -> list[dict]:
         destination_rel = posixpath.dirname(archive_rel)
+        directories = [p.relative_to(staging).as_posix() for p in staging.rglob("*") if p.is_dir()]
         if sum(size for _, size in members) > self.config.zip_max_size:
             raise FileTooLargeError(
                 _("Archive exceeds maximum total size (%(limit)s bytes).")
@@ -681,12 +728,65 @@ class FileManagerService:
                         _("'%(path)s' is not a directory.") % {"path": partial}
                     )
 
-        for member, _size in members:
-            source = staging / Path(*member.split("/"))
-            target_rel = posixpath.join(destination_rel, member) if destination_rel else member
-            target = self._ensure_local_containment(target_rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(source, target)
+        for directory in directories:
+            target_rel = posixpath.join(destination_rel, directory) if destination_rel else directory
+            if self._entry_exists(target_rel) and not self._is_dir(target_rel):
+                raise EntryConflictError(_("'%(path)s' is not a directory.") % {"path": directory})
+        backup_dir = None
+        created_dirs: list[Path] = []
+        changes: list[tuple[Path, Path | None, bool]] = []
+        try:
+            for directory in sorted(directories, key=lambda p: p.count("/")):
+                target_rel = posixpath.join(destination_rel, directory) if destination_rel else directory
+                target = self._ensure_local_containment(target_rel)
+                if not target.is_dir():
+                    target.mkdir()
+                    created_dirs.append(target)
+
+            for member, _size in members:
+                source = staging / Path(*member.split("/"))
+                target_rel = posixpath.join(destination_rel, member) if destination_rel else member
+                target = self._ensure_local_containment(target_rel)
+                backup = None
+                if overwrite and target.exists():
+                    os.chmod(source, stat.S_IMODE(target.stat().st_mode))
+                    if backup_dir is None:
+                        backup_dir = Path(tempfile.mkdtemp(prefix=".fb-extract-backup-", dir=staging.parent))
+                    backup = backup_dir / str(len(changes))
+                    os.replace(target, backup)
+                changes.append((target, backup, False))
+                os.link(source, target)
+                changes[-1] = (target, backup, True)
+        except (OSError, FileManagerError) as exc:
+            rollback_error = None
+            for target, backup, installed in reversed(changes):
+                try:
+                    if installed:
+                        target.unlink()
+                    if backup:
+                        if target.exists():
+                            raise FileExistsError(target)
+                        os.replace(backup, target)
+                except OSError as error:
+                    rollback_error = error
+            for directory in reversed(created_dirs):
+                try:
+                    directory.rmdir()
+                except OSError as error:
+                    rollback_error = error
+            if rollback_error:
+                raise OSError(
+                    f"Failed to restore extraction; backup remains at {backup_dir}"
+                ) from rollback_error
+            if backup_dir:
+                shutil.rmtree(backup_dir)
+            if isinstance(exc, FileExistsError):
+                raise EntryConflictError(
+                    _("'%(name)s' already exists.") % {"name": target.name}
+                ) from exc
+            raise
+        if backup_dir:
+            shutil.rmtree(backup_dir)
 
         return [
             self._build_entry_summary(
@@ -756,8 +856,15 @@ class FileManagerService:
         source_list = [self.normalize_rel_path(s) for s in sources]
         if not source_list:
             raise UnsupportedOperationError(_("No source paths provided."))
+        sorted_sources = sorted(source_list, key=lambda path: path.split("/"))
+        if any(
+            current == previous or current.startswith(f"{previous}/")
+            for previous, current in zip(sorted_sources, sorted_sources[1:])
+        ):
+            raise InvalidPathError(_("Source paths must not overlap."))
 
-        results: list[dict] = []
+        plans: list[tuple[str, str, bool, bool]] = []
+        reserved: set[str] = set()
         for src in source_list:
             if not src:
                 raise InvalidPathError(_("Cannot move or copy the root directory."))
@@ -778,25 +885,56 @@ class FileManagerService:
             target = posixpath.join(dst_dir, name) if dst_dir else name
             if target == src:
                 if mode == "move":
-                    results.append(self._build_entry_summary(src, is_dir=is_dir))
+                    plans.append((src, src, is_dir, False))
                     continue
-                target = self._unique_rel_path(dst_dir, name)
+                target = self._unique_rel_path(dst_dir, name, reserved)
 
-            if self._entry_exists(target):
+            exists = self._entry_exists(target)
+            if target in reserved:
+                if conflict == "rename":
+                    target = self._unique_rel_path(dst_dir, name, reserved)
+                    exists = False
+                else:
+                    raise EntryConflictError(
+                        _("'%(name)s' already exists in destination.") % {"name": name}
+                    )
+            elif exists:
                 if conflict == "fail":
                     raise EntryConflictError(
                         _("'%(name)s' already exists in destination.") % {"name": name}
                     )
                 if conflict == "rename":
-                    target = self._unique_rel_path(dst_dir, name)
+                    target = self._unique_rel_path(dst_dir, name, reserved)
+                    exists = False
                 elif conflict == "overwrite":
                     if self._is_dir(target) != is_dir:
                         raise EntryConflictError(
                             _("Type mismatch at destination for '%(name)s'.") % {"name": name}
                         )
-                    self._delete_single(target)
+                    if src.startswith(f"{target}/"):
+                        raise InvalidPathError(_("Cannot overwrite a parent of the source."))
+                    if not self.is_local_fs:
+                        raise UnsupportedOperationError(
+                            _("Overwriting existing entries requires filesystem storage.")
+                        )
+            reserved.add(target)
+            plans.append((src, target, is_dir, exists))
 
-            if mode == "move":
+        for src, target, _is_dir, _overwrite in plans:
+            if target != src and any(
+                other != src and (other == target or other.startswith(f"{target}/"))
+                for other in source_list
+            ):
+                raise InvalidPathError(_("Transfer targets must not overlap other sources."))
+
+        results: list[dict] = []
+        for src, target, is_dir, overwrite in plans:
+            if src == target:
+                results.append(self._build_entry_summary(src, is_dir=is_dir))
+                continue
+            if overwrite:
+                self._overwrite_transfer(src, target, is_dir, mode)
+            elif mode == "move":
                 self._move_single(src, target, is_dir=is_dir)
             else:
                 self._copy_single(src, target, is_dir=is_dir)
@@ -834,7 +972,9 @@ class FileManagerService:
             raise EntryNotFoundError(_("File '%(path)s' does not exist.") % {"path": rel_path})
 
         name = posixpath.basename(norm_path)
-        if not self._is_editable_name(name):
+        if not self._is_editable_name(name) and not (
+            mimetypes.guess_type(name)[0] or ""
+        ).startswith("text/"):
             raise UnsupportedOperationError(
                 _("'%(name)s' is not an editable text file.") % {"name": name}
             )
@@ -914,12 +1054,13 @@ class FileManagerService:
         if not norm_paths:
             raise UnsupportedOperationError(_("Select at least one file or folder to zip."))
 
-        collected: list[tuple[str, str]] = []
+        collected: list[tuple[str | None, str]] = []
+        file_count = 0
         total_size = 0
 
         def add_file(file_rel: str, arcname: str) -> None:
-            nonlocal total_size
-            if len(collected) >= self.config.zip_max_files:
+            nonlocal total_size, file_count
+            if file_count >= self.config.zip_max_files:
                 raise FileTooLargeError(
                     _("Archive exceeds maximum file limit (%(limit)s).")
                     % {"limit": self.config.zip_max_files}
@@ -932,9 +1073,12 @@ class FileManagerService:
                     % {"limit": self.config.zip_max_size}
                 )
             collected.append((file_rel, arcname))
+            file_count += 1
 
         def walk_dir(dir_rel: str, arc_prefix: str) -> None:
             dirs, files = self._list_raw_children(dir_rel)
+            if not dirs and not files:
+                collected.append((None, arc_prefix.rstrip("/") + "/"))
             for fname in files:
                 f_rel = posixpath.join(dir_rel, fname) if dir_rel else fname
                 f_arc = posixpath.join(arc_prefix, fname) if arc_prefix else fname
@@ -959,8 +1103,11 @@ class FileManagerService:
         spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
         with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             for file_rel, arcname in collected:
-                with self.storage.open(file_rel, "rb") as fh:
-                    zf.writestr(arcname, fh.read())
+                if file_rel is None:
+                    zf.writestr(arcname, b"")
+                else:
+                    with self.storage.open(file_rel, "rb") as fh, zf.open(arcname, "w") as dst:
+                        shutil.copyfileobj(fh, dst)
         spooled.seek(0)
 
         if len(norm_paths) == 1 and norm_paths[0]:
@@ -988,46 +1135,102 @@ class FileManagerService:
                 _("File extension '%(ext)s' is blocked.") % {"ext": ext}
             )
 
-    def _unique_rel_path(self, parent_rel: str, name: str) -> str:
+    def _unique_rel_path(self, parent_rel: str, name: str, reserved: set[str] | None = None) -> str:
         stem, ext = posixpath.splitext(name)
         counter = 1
         while True:
             candidate_name = f"{stem} ({counter}){ext}"
             candidate_rel = posixpath.join(parent_rel, candidate_name) if parent_rel else candidate_name
-            if not self._entry_exists(candidate_rel):
+            if (not reserved or candidate_rel not in reserved) and not self._entry_exists(candidate_rel):
                 return candidate_rel
             counter += 1
 
     def _save_exact_bytes(self, rel_path: str, data: bytes, overwrite: bool) -> None:
         if self.is_local_fs:
             target = self._ensure_local_containment(rel_path)
-            if overwrite or not target.exists():
-                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                try:
                     tmp.write(data)
-                    tmp_path = tmp.name
-                os.replace(tmp_path, target)
-                return
+                    tmp.close()
+                    self._replace_local_file(tmp.name, target, overwrite)
+                finally:
+                    tmp.close()
+                    Path(tmp.name).unlink(missing_ok=True)
+            return
         if overwrite and self.storage.exists(rel_path):
-            self.storage.delete(rel_path)
+            raise UnsupportedOperationError(
+                _("Overwriting existing entries requires filesystem storage.")
+            )
         self.storage.save(rel_path, ContentFile(data))
 
     def _save_uploaded_file(self, rel_path: str, uploaded, overwrite: bool) -> None:
         if self.is_local_fs:
             target = self._ensure_local_containment(rel_path)
             with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
-                for chunk in uploaded.chunks():
-                    tmp.write(chunk)
-                tmp_path = tmp.name
-            os.replace(tmp_path, target)
+                try:
+                    for chunk in uploaded.chunks():
+                        tmp.write(chunk)
+                    tmp.close()
+                    self._replace_local_file(tmp.name, target, overwrite)
+                finally:
+                    tmp.close()
+                    Path(tmp.name).unlink(missing_ok=True)
             return
         if overwrite and self.storage.exists(rel_path):
-            self.storage.delete(rel_path)
+            raise UnsupportedOperationError(
+                _("Overwriting existing entries requires filesystem storage.")
+            )
         self.storage.save(rel_path, uploaded)
+
+    def _replace_local_file(self, source: str, target: Path, overwrite: bool) -> None:
+        permissions = (
+            stat.S_IMODE(target.stat().st_mode)
+            if target.exists()
+            else settings.FILE_UPLOAD_PERMISSIONS
+        )
+        if permissions is not None:
+            os.chmod(source, permissions)
+        if overwrite:
+            os.replace(source, target)
+        else:
+            os.link(source, target)
+
+    def _overwrite_transfer(self, src: str, target: str, is_dir: bool, mode: str) -> None:
+        assert self._root_real is not None
+        target_path = self._ensure_local_containment(target)
+        staging = Path(tempfile.mkdtemp(prefix=".fb-transfer-", dir=target_path.parent))
+        replacement = staging / "replacement"
+        backup = staging / "backup"
+        cleanup = True
+        try:
+            staging_rel = replacement.relative_to(self._root_real).as_posix()
+            self._copy_single(src, staging_rel, is_dir=is_dir)
+            os.replace(target_path, backup)
+            try:
+                os.replace(replacement, target_path)
+            except OSError:
+                try:
+                    os.replace(backup, target_path)
+                except OSError as exc:
+                    cleanup = False
+                    raise OSError(f"Failed to restore destination; backup remains at {backup}") from exc
+                raise
+            if mode == "move":
+                try:
+                    self._delete_single(src)
+                except OSError as exc:
+                    cleanup = False
+                    raise OSError(
+                        f"Failed to remove source; destination backup remains at {backup}"
+                    ) from exc
+        finally:
+            if cleanup:
+                shutil.rmtree(staging)
 
     def _delete_single(self, rel_path: str) -> None:
         if self.is_local_fs:
             target = self._ensure_local_containment(rel_path)
-            if target.is_dir():
+            if target.is_dir() and not target.is_symlink():
                 shutil.rmtree(target)
             else:
                 target.unlink()
@@ -1056,7 +1259,7 @@ class FileManagerService:
             src_abs = self._ensure_local_containment(src_rel)
             dst_abs = self._ensure_local_containment(dst_rel)
             if is_dir:
-                shutil.copytree(src_abs, dst_abs)
+                shutil.copytree(src_abs, dst_abs, symlinks=True)
             else:
                 shutil.copy2(src_abs, dst_abs)
             return

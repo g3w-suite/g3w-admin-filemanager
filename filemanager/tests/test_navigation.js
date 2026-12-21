@@ -8,6 +8,7 @@ let cancelled;
 const context = {
   document: { readyState: "loading", addEventListener() {} },
   clearTimeout: (timer) => { cancelled = timer; },
+  setTimeout() {},
 };
 vm.runInNewContext(source, context);
 
@@ -36,5 +37,68 @@ browser.toast = (message) => { throw new Error(message); };
   assert.strictEqual(request.q, "");
   assert.strictEqual(browser.el.searchInput.value, "");
   assert.strictEqual(cancelled, 42);
+  const pending = {};
+  browser._apiGet = (url, params) => new Promise((resolve) => { pending[params.path] = resolve; });
+  const first = browser.loadDirectory("first");
+  const second = browser.loadDirectory("second");
+  const result = (path) => ({ path, parent: "", breadcrumbs: [], entries: [], counts: {} });
+  pending.second(result("second"));
+  await second;
+  pending.first(result("first"));
+  await first;
+  assert.strictEqual(browser.state.currentPath, "second");
+
+  class Element {
+    constructor(tag) {
+      this.tagName = tag;
+      this.children = [];
+      this.handlers = {};
+      this.style = {};
+      this.classList = { add() {}, remove() {} };
+      this.attributes = {};
+    }
+    set innerHTML(value) { this.children = []; }
+    appendChild(child) { this.children.push(child); }
+    setAttribute(name, value) { this.attributes[name] = value; }
+    addEventListener(name, handler) { this.handlers[name] = handler; }
+    querySelectorAll() { return this.children; }
+  }
+  context.document.createElement = (tag) => new Element(tag);
+  browser.config = {
+    endpoints: { upload: "/upload", tree: "/tree" },
+    rootLabel: "Root", maxUploadSize: 1024, i18n: {},
+  };
+  browser.i18n = {};
+  browser.state.currentPath = "original";
+  browser.loadDirectory = async () => {};
+  browser.toast = () => {};
+  let modal;
+  browser._openModal = (options) => {
+    modal = { header: new Element("div"), body: new Element("div"), footer: new Element("div") };
+    if (options.buildHeaderActions) options.buildHeaderActions(modal.header);
+    if (options.buildBody) options.buildBody(modal.body);
+    if (options.buildFooter) options.buildFooter(modal.footer);
+  };
+  const destinations = [];
+  let finishFirst;
+  browser._uploadSingleFileXhr = (file, mode, path) => {
+    destinations.push(path);
+    return destinations.length === 1
+      ? new Promise((resolve) => { finishFirst = resolve; })
+      : Promise.resolve({ status: "uploaded" });
+  };
+  browser.openUploadModal([{ name: "a.txt", size: 1 }, { name: "b.txt", size: 1 }]);
+  const upload = modal.footer.children[2].handlers.click();
+  browser.state.currentPath = "other";
+  finishFirst({ status: "uploaded" });
+  await upload;
+  assert.deepStrictEqual(destinations, ["original", "original"]);
+
+  browser._apiGet = async () => ({ nodes: [{ name: "Folder", path: "folder", children: [] }] });
+  await browser.promptTransfer([{ path: "a.txt" }], "copy");
+  const picker = modal.body.children[1];
+  assert.strictEqual(picker.children[1].tagName, "button");
+  picker.children[1].handlers.click();
+  assert.strictEqual(picker.children[1].attributes["aria-pressed"], "true");
   console.log("file manager navigation: ok");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
