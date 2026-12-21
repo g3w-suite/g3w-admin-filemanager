@@ -62,6 +62,8 @@ filesystem-backed storage. Other storage backends reject overwrite operations.
 Local non-overwriting uploads, archive extraction and multiple transfers require
 a filesystem that supports hard links. If extraction rollback fails, backups remain in a hidden
 `.fb-extract-backup-*` directory for an administrator to recover.
+Archive entries with Windows drive prefixes or paths outside the extraction directory
+are rejected on all platforms.
 ZIP downloads preserve empty directories. Copies of folders preserve symbolic
 links without following them; links outside the configured root remain inaccessible.
 Multiple transfers are unavailable on non-filesystem storage. Filesystem
@@ -73,11 +75,21 @@ reported separately so it is not mistaken for a failed transfer.
 This does not guarantee atomicity after process interruption or concurrent
 changes by other processes.
 
-### Browser tests
+### Tests
+
+The scenarios in `filemanager/tests/features` describe the expected behavior.
+Install the test dependencies and run the backend scenarios with:
 
 ```sh
-python -m django test filemanager.tests --settings=filemanager.tests.settings
-node filemanager/tests/test_navigation.js
+pip install -r requirements_test.txt
+python -m django behave filemanager/tests --settings=filemanager.tests.settings --noinput --tags="not @browser"
+```
+
+Run the browser scenarios with Playwright:
+
+```sh
+python -m playwright install chromium
+python -m behave filemanager/tests/features --tags=browser -D browser=chromium
 ```
 
 **Compatibile with:**

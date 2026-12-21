@@ -1,0 +1,86 @@
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from threading import Thread
+
+import django
+from django.apps import apps
+from django.conf import settings
+from playwright.sync_api import sync_playwright
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+if not apps.ready:
+    if not settings.configured and not os.environ.get("DJANGO_SETTINGS_MODULE"):
+        settings.configure(
+            SECRET_KEY="filemanager-browser-tests",
+            INSTALLED_APPS=[
+                "django.contrib.admin",
+                "django.contrib.auth",
+                "django.contrib.contenttypes",
+                "django.contrib.sessions",
+                "django.contrib.messages",
+                "django.contrib.staticfiles",
+                "filemanager",
+            ],
+            DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
+            DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
+            USE_TZ=True,
+        )
+    django.setup()
+
+
+def before_feature(context, feature):
+    if not any(
+        "browser" in scenario.effective_tags and scenario.should_run(context.config)
+        for scenario in feature.walk_scenarios()
+    ):
+        return
+
+    browser_name = context.config.userdata.get("browser", "chromium")
+    if browser_name not in {"chromium", "firefox", "webkit"}:
+        raise ValueError(f"Unsupported browser: {browser_name}")
+    headless = context.config.userdata.get("headless", "true").lower()
+    if headless not in {"true", "false"}:
+        raise ValueError("headless must be true or false")
+
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(ROOT))
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    def stop_server():
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+    context.add_cleanup(stop_server)
+    context.base_url = f"http://127.0.0.1:{server.server_port}"
+    playwright = sync_playwright().start()
+    context.add_cleanup(playwright.stop)
+    context.browser = getattr(playwright, browser_name).launch(headless=headless == "true")
+    context.add_cleanup(context.browser.close)
+
+
+def before_scenario(context, scenario):
+    if "browser" not in scenario.effective_tags:
+        return
+    browser_context = context.browser.new_context()
+    context.add_cleanup(browser_context.close)
+    context.page = browser_context.new_page()
+    context.errors = []
+    context.page.on("pageerror", lambda error: context.errors.append(str(error)))
+    context.page.on(
+        "console",
+        lambda message: context.errors.append(message.text) if message.type == "error" else None,
+    )
+    context.page.goto(f"{context.base_url}/filemanager/tests/browser/index.html")
+    context.page.wait_for_function("window.manager && manager.state.entries.length > 0")
+
+
+def after_scenario(context, scenario):
+    if "browser" in scenario.effective_tags:
+        assert not context.errors, "\n".join(context.errors)

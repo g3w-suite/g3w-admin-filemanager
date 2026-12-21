@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>File manager test host</title></head>
+<body>
+<script id="fb-config-data" type="application/json">
+{"endpoints":{"list":"/list","tree":"/tree","transfer":"/transfer","upload":"/upload"},
+ "rootLabel":"Root","maxUploadSize":1024,"i18n":{}}
+</script>
+<div data-fb-app>
+  <button data-fb-action="back">Back</button>
+  <button data-fb-action="up">Up</button>
+  <button data-fb-action="refresh">Refresh</button>
+  <button data-fb-action="copy">Copy</button>
+  <button data-fb-action="upload">Upload</button>
+  <input data-fb-search aria-label="Search">
+  <select data-fb-sort-by><option value="name">Name</option></select>
+  <nav data-fb-breadcrumbs></nav><div data-fb-status></div>
+  <div data-fb-tree></div>
+  <main data-fb-dropzone>
+    <div data-fb-drop-overlay hidden><span data-fb-drop-target></span></div>
+    <div data-fb-entries></div>
+  </main>
+  <div data-fb-context-menu hidden></div>
+  <div data-fb-modal hidden>
+    <div data-fb-modal-dialog role="dialog">
+      <h3 data-fb-modal-title></h3><div data-fb-modal-header-actions></div>
+      <button data-fb-modal-close>Close</button>
+      <div data-fb-modal-body></div><div data-fb-modal-footer></div>
+    </div>
+  </div>
+  <div data-fb-toasts></div>
+</div>
+<script src="host.js"></script>
+<script src="../../static/filemanager/js/filemanager.js"></script>
+<script>
+  document.addEventListener("DOMContentLoaded", () => {
+    window.manager = document.querySelector("[data-fb-app]")._g3wFileManager;
+    const apiGet = manager._apiGet.bind(manager);
+    manager._apiGet = (url, params) => {
+      if (url === manager.config.endpoints.list) testState.listParams.push({...params});
+      return apiGet(url, params);
+    };
+  });
+</script>
+</body>
+</html>

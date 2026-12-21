@@ -6,6 +6,7 @@ import fnmatch
 import gzip
 import logging
 import mimetypes
+import ntpath
 import os
 import posixpath
 import shutil
@@ -575,11 +576,13 @@ class FileManagerService:
                             directories.append(member)
                         else:
                             entries.append((member, info.file_size, info))
-                    self._validate_archive_members(entries, directories)
+                    self._validate_archive_members(entries, directories, staging)
                     for directory in directories:
-                        (staging / Path(*directory.split("/"))).mkdir(parents=True, exist_ok=True)
+                        self._archive_staging_path(staging, directory).mkdir(
+                            parents=True, exist_ok=True
+                        )
                     for member, _, info in entries:
-                        target = staging / Path(*member.split("/"))
+                        target = self._archive_staging_path(staging, member)
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with archive.open(info) as src, target.open("wb") as dst:
                             self._copy_extracted_stream(src, dst)
@@ -603,11 +606,13 @@ class FileManagerService:
                             directories.append(member)
                         elif info.isfile():
                             entries.append((member, info.size, info))
-                    self._validate_archive_members(entries, directories)
+                    self._validate_archive_members(entries, directories, staging)
                     for directory in directories:
-                        (staging / Path(*directory.split("/"))).mkdir(parents=True, exist_ok=True)
+                        self._archive_staging_path(staging, directory).mkdir(
+                            parents=True, exist_ok=True
+                        )
                     for member, _, info in entries:
-                        target = staging / Path(*member.split("/"))
+                        target = self._archive_staging_path(staging, member)
                         target.parent.mkdir(parents=True, exist_ok=True)
                         stream = archive.extractfile(info)
                         if stream is None:
@@ -636,11 +641,11 @@ class FileManagerService:
                     self._validate_archive_member_name(info.filename, info.is_symlink)
                     for info in infos if info.is_directory
                 ]
-                self._validate_archive_members(entries, directories)
+                self._validate_archive_members(entries, directories, staging)
                 archive.extract(path=staging)
             members = []
             for member, _, _ in entries:
-                target = staging / Path(*member.split("/"))
+                target = self._archive_staging_path(staging, member)
                 if not target.is_file() or target.is_symlink():
                     raise InvalidPathError(_("Archive contains an invalid entry."))
                 members.append((member, target.stat().st_size))
@@ -655,7 +660,7 @@ class FileManagerService:
 
     def _extract_gzip(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
         output_name = self.validate_entry_name(posixpath.basename(archive_rel)[:-3])
-        target = staging / output_name
+        target = self._archive_staging_path(staging, output_name)
         try:
             with gzip.open(self._local_path(archive_rel), "rb") as source, target.open("wb") as dst:
                 self._copy_extracted_stream(source, dst)
@@ -675,8 +680,14 @@ class FileManagerService:
             destination.write(chunk)
         return written
 
+    def _archive_staging_path(self, staging: Path, member: str) -> Path:
+        target = staging.joinpath(*member.split("/"))
+        if not target.resolve().is_relative_to(staging.resolve()):
+            raise InvalidPathError(_("Archive contains an invalid path."))
+        return target
+
     def _validate_archive_members(
-        self, members: list[tuple[str, int, object]], directories: list[str]
+        self, members: list[tuple[str, int, object]], directories: list[str], staging: Path
     ) -> None:
         if not members and not directories:
             raise UnsupportedOperationError(_("Archive contains no files."))
@@ -685,6 +696,7 @@ class FileManagerService:
             raise InvalidPathError(_("Archive contains duplicate entries."))
         file_paths = set(paths)
         for member in file_paths | set(directories):
+            self._archive_staging_path(staging, member)
             if member in file_paths and member in directories:
                 raise InvalidPathError(_("Archive contains conflicting file paths."))
             parent = posixpath.dirname(member)
@@ -807,7 +819,10 @@ class FileManagerService:
         raw_parts = name.rstrip("/").split("/")
         if not raw_parts or any(part in {"", ".", ".."} for part in raw_parts):
             raise InvalidPathError(_("Archive contains path traversal segments."))
-        return posixpath.join(*(self.validate_entry_name(part) for part in raw_parts))
+        parts = [self.validate_entry_name(part) for part in raw_parts]
+        if any(ntpath.splitdrive(part)[0] for part in parts):
+            raise InvalidPathError(_("Archive contains an invalid path."))
+        return posixpath.join(*parts)
 
     def rename(self, rel_path: str, new_name: str) -> dict:
         """Rename a file or directory within its parent directory."""
