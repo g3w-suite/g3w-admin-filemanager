@@ -717,6 +717,24 @@ msgstr "I percorsi sorgente non devono sovrapporsi."
 msgid "Transfer targets must not overlap other sources."
 msgstr "Le destinazioni del trasferimento non devono sovrapporsi ad altre sorgenti."
 
+msgid "Multiple transfers require filesystem storage."
+msgstr "I trasferimenti multipli richiedono uno storage basato sul filesystem."
+
+msgid "An entry already exists in destination."
+msgstr "Un elemento esiste già nella destinazione."
+
+msgid "Transfer failed; changes were rolled back."
+msgstr "Trasferimento non riuscito; le modifiche sono state annullate."
+
+msgid "Transfer could not be fully restored. Contact an administrator."
+msgstr "Non è stato possibile ripristinare completamente il trasferimento. Contatta un amministratore."
+
+msgid "Transfer was rolled back, but temporary files could not be removed. Contact an administrator."
+msgstr "Il trasferimento è stato annullato, ma non è stato possibile rimuovere i file temporanei. Contatta un amministratore."
+
+msgid "Transfer completed, but temporary files could not be removed. Contact an administrator."
+msgstr "Il trasferimento è stato completato, ma non è stato possibile rimuovere i file temporanei. Contatta un amministratore."
+
 #~ msgid "If exists: Rename"
 #~ msgstr "Se esiste: Rinomina"
 

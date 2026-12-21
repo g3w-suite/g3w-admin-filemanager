@@ -209,6 +209,55 @@ class FileManagerViewTests(TestCase):
         )
         self.assertEqual(resp.status_code, 403)
 
+    def test_batch_transfer_failure_returns_recovery_message(self):
+        self.client.force_login(self.staff_user)
+        (self.root / "source").mkdir()
+        (self.root / "destination").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "source" / name).write_text(name)
+        payload = {
+            "sources": ["source/a.txt", "source/b.txt"],
+            "destination": "destination",
+            "mode": "move",
+        }
+        with translation.override("en"), \
+             self.assertLogs("filemanager.service", level="ERROR"), \
+             patch("filemanager.service.FileManagerService._copy_single", side_effect=OSError("disk full")):
+            response = self.client.post(
+                reverse("filemanager-api-transfer"),
+                data=json.dumps(payload),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.json()["error"], "Transfer failed; changes were rolled back.")
+        self.assertTrue((self.root / "source" / "a.txt").exists())
+        self.assertTrue((self.root / "source" / "b.txt").exists())
+
+    def test_batch_transfer_reports_completion_if_cleanup_fails(self):
+        self.client.force_login(self.staff_user)
+        (self.root / "source").mkdir()
+        (self.root / "destination").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "source" / name).write_text(name)
+        payload = {
+            "sources": ["source/a.txt", "source/b.txt"],
+            "destination": "destination",
+            "mode": "move",
+        }
+        with translation.override("en"), \
+             self.assertLogs("filemanager.service", level="ERROR"), \
+             patch("filemanager.service.shutil.rmtree", side_effect=OSError("cleanup failed")):
+            response = self.client.post(
+                reverse("filemanager-api-transfer"),
+                data=json.dumps(payload),
+                content_type="application/json",
+            )
+        self.assertEqual(response.status_code, 500)
+        self.assertTrue(response.json()["completed"])
+        self.assertIn("Transfer completed", response.json()["error"])
+        self.assertTrue((self.root / "destination" / "a.txt").exists())
+        self.assertTrue((self.root / "destination" / "b.txt").exists())
+
     def test_full_api_workflow(self):
         self.client.force_login(self.staff_user)
 

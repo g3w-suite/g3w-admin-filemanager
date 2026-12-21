@@ -22,6 +22,7 @@ from filemanager.exceptions import (
     FileTooLargeError,
     InvalidPathError,
     PermissionDeniedError,
+    TransferError,
     UnsupportedOperationError,
 )
 from filemanager.service import FileManagerService
@@ -380,6 +381,161 @@ class FileManagerServiceTests(SimpleTestCase):
         )
         self.assertEqual((self.root / "dst" / "item.txt").read_text(), "one")
         self.assertEqual((self.root / "dst" / "item (1).txt").read_text(), "two")
+
+    def test_batch_transfer_rolls_back_after_commit_failure(self):
+        for mode in ("copy", "move"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / "src").mkdir()
+                (root / "dst").mkdir()
+                for name in ("a.txt", "b.txt"):
+                    (root / "src" / name).write_text("new " + name)
+                    (root / "dst" / name).write_text("old " + name)
+                service = FileManagerService(root_dir=root)
+                link = os.link
+
+                def fail_second(source, target):
+                    if Path(target).name == "b.txt":
+                        raise OSError("commit failed")
+                    return link(source, target)
+
+                with self.assertLogs("filemanager.service", level="ERROR"), \
+                     patch("filemanager.service.os.link", side_effect=fail_second):
+                    with self.assertRaises(TransferError):
+                        service.transfer(
+                            ["src/a.txt", "src/b.txt"], "dst",
+                            mode=mode, conflict="overwrite"
+                        )
+                for name in ("a.txt", "b.txt"):
+                    self.assertEqual((root / "src" / name).read_text(), "new " + name)
+                    self.assertEqual((root / "dst" / name).read_text(), "old " + name)
+                self.assertEqual(list(root.rglob(".fb-transfer-*")), [])
+
+    def test_batch_transfer_keeps_backup_if_rollback_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "src" / name).write_text(name)
+        link = os.link
+        replace = os.replace
+
+        def fail_second(source, target):
+            if Path(target).name == "b.txt":
+                raise OSError("commit failed")
+            return link(source, target)
+
+        def fail_restore(source, target):
+            if Path(source).parent.name.startswith(".fb-transfer-source-") and Path(target).name == "a.txt":
+                raise OSError("restore failed")
+            return replace(source, target)
+
+        with self.assertLogs("filemanager.service", level="ERROR") as logs, \
+             patch("filemanager.service.os.link", side_effect=fail_second), \
+             patch("filemanager.service.os.replace", side_effect=fail_restore):
+            with self.assertRaisesRegex(TransferError, "could not be fully restored"):
+                self.service.transfer(["src/a.txt", "src/b.txt"], "dst", mode="move")
+        backups = list((self.root / "src").glob(".fb-transfer-source-*/original"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(backups[0].read_text(), "a.txt")
+        self.assertIn(str(backups[0].parent), "\n".join(logs.output))
+        self.assertEqual((self.root / "src" / "b.txt").read_text(), "b.txt")
+        self.assertFalse((self.root / "dst" / "a.txt").exists())
+
+    def test_batch_transfer_rolls_back_directory_after_failure(self):
+        (self.root / "src" / "folder").mkdir(parents=True)
+        (self.root / "dst" / "folder").mkdir(parents=True)
+        (self.root / "src" / "folder" / "new.txt").write_text("new")
+        (self.root / "dst" / "folder" / "old.txt").write_text("old")
+        (self.root / "src" / "file.txt").write_text("file")
+        with self.assertLogs("filemanager.service", level="ERROR"), \
+             patch("filemanager.service.os.link", side_effect=OSError("commit failed")):
+            with self.assertRaises(TransferError):
+                self.service.transfer(
+                    ["src/folder", "src/file.txt"], "dst", mode="move", conflict="overwrite"
+                )
+        self.assertEqual((self.root / "src" / "folder" / "new.txt").read_text(), "new")
+        self.assertEqual((self.root / "dst" / "folder" / "old.txt").read_text(), "old")
+        self.assertEqual((self.root / "src" / "file.txt").read_text(), "file")
+
+    def test_batch_transfer_rejects_nonfilesystem_storage(self):
+        storage = InMemoryStorage()
+        storage.save("source/a.txt", ContentFile(b"a"))
+        storage.save("source/b.txt", ContentFile(b"b"))
+        service = FileManagerService(storage=storage)
+        with self.assertRaises(UnsupportedOperationError):
+            service.transfer(["source/a.txt", "source/b.txt"], "", mode="move")
+        self.assertTrue(storage.exists("source/a.txt"))
+        self.assertTrue(storage.exists("source/b.txt"))
+        self.assertFalse(storage.exists("a.txt"))
+
+    def test_batch_move_restores_sources_if_staging_fails(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "src" / name).write_text(name)
+        for error in (OSError("disk full"), RuntimeError("unexpected failure")):
+            with self.subTest(error=type(error).__name__), \
+                 patch("filemanager.service.logger") as logger, \
+                 patch.object(self.service, "_copy_single", side_effect=error):
+                expected = TransferError if isinstance(error, OSError) else type(error)
+                with self.assertRaises(expected):
+                    self.service.transfer(["src/a.txt", "src/b.txt"], "dst", mode="move")
+                if isinstance(error, OSError):
+                    logger.exception.assert_called_once()
+            for name in ("a.txt", "b.txt"):
+                self.assertEqual((self.root / "src" / name).read_text(), name)
+                self.assertFalse((self.root / "dst" / name).exists())
+            self.assertEqual(list(self.root.rglob(".fb-transfer-*")), [])
+
+    def test_batch_move_succeeds_and_cleans_backups(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "src" / name).write_text(name)
+        self.service.transfer(["src/a.txt", "src/b.txt"], "dst", mode="move")
+        for name in ("a.txt", "b.txt"):
+            self.assertFalse((self.root / "src" / name).exists())
+            self.assertEqual((self.root / "dst" / name).read_text(), name)
+        self.assertEqual(list(self.root.rglob(".fb-transfer-*")), [])
+
+    def test_batch_move_preserves_symlinks_and_rejects_escaping_targets(self):
+        (self.root / "src" / "nested").mkdir(parents=True)
+        (self.root / "dst").mkdir()
+        (self.root / "reference").mkdir()
+        (self.root / "reference" / "data.txt").write_text("data")
+        (self.root / "src" / "nested" / "file.txt").write_text("file")
+        link = self.root / "src" / "nested" / "link"
+        try:
+            link.symlink_to(self.root / "reference", target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Creating symlinks requires Windows developer mode")
+            raise
+        self.service.transfer(["src/nested/link", "src/nested/file.txt"], "dst", mode="move")
+        self.assertTrue((self.root / "dst" / "link").is_symlink())
+        self.assertEqual((self.root / "dst" / "link" / "data.txt").read_text(), "data")
+
+        link.symlink_to("../../reference", target_is_directory=True)
+        (self.root / "src" / "nested" / "file.txt").write_text("file")
+        (self.root / "other").mkdir()
+        with self.assertRaises(InvalidPathError):
+            self.service.transfer(["src/nested/link", "src/nested/file.txt"], "other", mode="move")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((self.root / "src" / "nested" / "file.txt").read_text(), "file")
+        self.assertEqual(list((self.root / "other").iterdir()), [])
+
+    def test_batch_cleanup_failure_reports_completed_transfer(self):
+        (self.root / "src").mkdir()
+        (self.root / "dst").mkdir()
+        for name in ("a.txt", "b.txt"):
+            (self.root / "src" / name).write_text(name)
+        with self.assertLogs("filemanager.service", level="ERROR"), \
+             patch("filemanager.service.shutil.rmtree", side_effect=OSError("cleanup failed")):
+            with self.assertRaisesRegex(TransferError, "Transfer completed"):
+                self.service.transfer(["src/a.txt", "src/b.txt"], "dst", mode="move")
+        for name in ("a.txt", "b.txt"):
+            self.assertEqual((self.root / "dst" / name).read_text(), name)
+        self.assertEqual(len(list((self.root / "src").glob(".fb-transfer-source-*"))), 2)
 
     def test_transfer_rejects_overlapping_sources_and_targets(self):
         (self.root / "src" / "folder").mkdir(parents=True)

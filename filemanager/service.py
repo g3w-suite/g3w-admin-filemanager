@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fnmatch
 import gzip
+import logging
 import mimetypes
 import os
 import posixpath
@@ -31,9 +32,11 @@ from .exceptions import (
     FileTooLargeError,
     InvalidPathError,
     PermissionDeniedError,
+    TransferError,
     UnsupportedOperationError,
 )
 
+logger = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".svg"}
 PDF_EXTENSIONS = {".pdf"}
@@ -927,6 +930,18 @@ class FileManagerService:
             ):
                 raise InvalidPathError(_("Transfer targets must not overlap other sources."))
 
+        active_plans = [plan for plan in plans if plan[0] != plan[1]]
+        if len(active_plans) > 1:
+            if not self.is_local_fs:
+                raise UnsupportedOperationError(
+                    _("Multiple transfers require filesystem storage.")
+                )
+            self._transfer_local_batch(active_plans, dst_dir, mode)
+            return [
+                self._build_entry_summary(target, is_dir=is_dir)
+                for _src, target, is_dir, _overwrite in plans
+            ]
+
         results: list[dict] = []
         for src, target, is_dir, overwrite in plans:
             if src == target:
@@ -1194,6 +1209,123 @@ class FileManagerService:
             os.replace(source, target)
         else:
             os.link(source, target)
+
+    def _transfer_local_batch(
+        self, plans: list[tuple[str, str, bool, bool]], destination: str, mode: str
+    ) -> None:
+        destination_path = self._ensure_local_containment(destination)
+        staging = Path(tempfile.mkdtemp(prefix=".fb-transfer-", dir=destination_path))
+        sources: list[tuple[Path, Path, bool]] = []
+        changes: list[tuple[Path, Path | None, bool]] = []
+        completed = False
+        try:
+            (staging / "new").mkdir()
+            (staging / "old").mkdir()
+            if mode == "move":
+                for src, _target, _is_dir, _overwrite in plans:
+                    source = self._ensure_local_containment(src)
+                    backup_dir = Path(tempfile.mkdtemp(prefix=".fb-transfer-source-", dir=source.parent))
+                    sources.append((source, backup_dir, False))
+                    os.replace(source, backup_dir / "original")
+                    sources[-1] = (source, backup_dir, True)
+
+            for index, (src, _target, is_dir, _overwrite) in enumerate(plans):
+                source = sources[index][1] / "original" if mode == "move" else self._ensure_local_containment(src)
+                replacement = staging / "new" / str(index)
+                if mode == "move" and source.is_symlink():
+                    os.symlink(os.readlink(source), replacement, target_is_directory=is_dir)
+                else:
+                    source_rel = source.relative_to(Path(self.storage.location)).as_posix()
+                    replacement_rel = replacement.relative_to(Path(self.storage.location)).as_posix()
+                    self._copy_single(source_rel, replacement_rel, is_dir=is_dir)
+
+            for index, (_src, target_rel, is_dir, overwrite) in enumerate(plans):
+                target = self._ensure_local_containment(target_rel)
+                replacement = staging / "new" / str(index)
+                backup = staging / "old" / str(index) if overwrite else None
+                if backup is not None:
+                    os.replace(target, backup)
+                changes.append((target, backup, False))
+                if replacement.is_symlink():
+                    os.symlink(os.readlink(replacement), target, target_is_directory=is_dir)
+                    changes[-1] = (target, backup, True)
+                    self._ensure_local_containment(target_rel)
+                elif is_dir:
+                    if os.path.lexists(target):
+                        raise FileExistsError(target)
+                    os.rename(replacement, target)
+                    changes[-1] = (target, backup, True)
+                else:
+                    os.link(replacement, target)
+                    changes[-1] = (target, backup, True)
+            for _src, target, is_dir, _overwrite in plans:
+                self._build_entry_summary(target, is_dir=is_dir)
+            completed = True
+        except FileExistsError as exc:
+            raise EntryConflictError(_("An entry already exists in destination.")) from exc
+        except OSError as exc:
+            logger.exception("Multiple file transfer failed")
+            raise TransferError(_("Transfer failed; changes were rolled back.")) from exc
+        finally:
+            if not completed:
+                rollback_error = None
+                for target, backup, installed in reversed(changes):
+                    try:
+                        if installed:
+                            if target.is_dir() and not target.is_symlink():
+                                shutil.rmtree(target)
+                            else:
+                                target.unlink()
+                        if backup is not None:
+                            if os.path.lexists(target):
+                                raise FileExistsError(target)
+                            os.replace(backup, target)
+                    except OSError as error:
+                        rollback_error = error
+                for source, backup_dir, moved in reversed(sources):
+                    try:
+                        if moved:
+                            if os.path.lexists(source):
+                                raise FileExistsError(source)
+                            os.replace(backup_dir / "original", source)
+                    except OSError as error:
+                        rollback_error = error
+                if rollback_error:
+                    backups = [str(staging)] + [str(directory) for _, directory, _ in sources]
+                    logger.error(
+                        "Failed to restore transfer; backups remain at %s",
+                        ", ".join(backups),
+                        exc_info=(type(rollback_error), rollback_error, rollback_error.__traceback__),
+                    )
+                    raise TransferError(
+                        _("Transfer could not be fully restored. Contact an administrator.")
+                    ) from rollback_error
+                try:
+                    for _source, backup_dir, _moved in sources:
+                        shutil.rmtree(backup_dir)
+                    shutil.rmtree(staging)
+                except OSError as cleanup_error:
+                    backups = [str(staging)] + [str(directory) for _, directory, _ in sources]
+                    logger.exception(
+                        "Transfer rolled back but temporary files may remain at %s", ", ".join(backups)
+                    )
+                    raise TransferError(
+                        _("Transfer was rolled back, but temporary files could not be removed. Contact an administrator.")
+                    ) from cleanup_error
+
+        try:
+            for _source, backup_dir, _moved in sources:
+                shutil.rmtree(backup_dir)
+            shutil.rmtree(staging)
+        except OSError as exc:
+            backups = [str(staging)] + [str(directory) for _, directory, _ in sources]
+            logger.exception(
+                "Transfer completed but backups may remain at %s", ", ".join(backups)
+            )
+            raise TransferError(
+                _("Transfer completed, but temporary files could not be removed. Contact an administrator."),
+                completed=True,
+            ) from exc
 
     def _overwrite_transfer(self, src: str, target: str, is_dir: bool, mode: str) -> None:
         assert self._root_real is not None

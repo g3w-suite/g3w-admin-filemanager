@@ -15,7 +15,7 @@ from django.views import View
 from django.views.generic import TemplateView
 
 from .conf import FileManagerConfigData, get_base_template, get_setting
-from .exceptions import FileManagerError, UnsupportedOperationError
+from .exceptions import FileManagerError, TransferError, UnsupportedOperationError
 from .permissions import FileManagerPermissionMixin, is_g3w_editor, is_g3w_mode
 from .service import FileManagerService
 
@@ -203,7 +203,10 @@ class BaseFileManagerApiView(BaseFileManagerMixin, View):
             response["Cache-Control"] = "no-store"
             return response
         except FileManagerError as exc:
-            response = JsonResponse({"ok": False, "error": str(exc)}, status=exc.status_code)
+            data = {"ok": False, "error": str(exc)}
+            if isinstance(exc, TransferError) and exc.completed:
+                data["completed"] = True
+            response = JsonResponse(data, status=exc.status_code)
             response["Cache-Control"] = "no-store"
             return response
 

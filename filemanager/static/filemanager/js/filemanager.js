@@ -367,7 +367,9 @@
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
-        throw new Error(data.error || this.t("operationFailed"));
+        const error = new Error(data.error || this.t("operationFailed"));
+        error.operationCompleted = data.completed === true;
+        throw error;
       }
       return data;
     }
@@ -411,12 +413,12 @@
       }
     }
 
-    async refreshAll() {
+    async refreshAll({ notify = true } = {}) {
       await Promise.all([
         this.loadDirectory(this.state.currentPath, { pushHistory: false }),
         this.refreshTree(),
       ]);
-      this.toast(this.t("refreshed"), "success");
+      if (notify) this.toast(this.t("refreshed"), "success");
     }
 
     async refreshTree() {
@@ -728,6 +730,7 @@
           this.toast(this.t("itemsMoved"), "success");
           await this.refreshAll();
         } catch (err) {
+          if (err.operationCompleted) await this.refreshAll({ notify: false });
           this.toast(err.message, "error");
         }
       });
@@ -1817,6 +1820,10 @@
                 );
                 await this.refreshAll();
               } catch (err) {
+                if (err.operationCompleted) {
+                  this.closeModal(true);
+                  await this.refreshAll({ notify: false });
+                }
                 this.toast(err.message, "error");
               }
             });

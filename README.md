@@ -59,13 +59,19 @@ The browser accepts these optional settings:
 
 To avoid data loss, overwriting existing files or folders is supported only with
 filesystem-backed storage. Other storage backends reject overwrite operations.
-Local non-overwriting uploads and archive extraction require a filesystem that
-supports hard links. If extraction rollback fails, backups remain in a hidden
+Local non-overwriting uploads, archive extraction and multiple transfers require
+a filesystem that supports hard links. If extraction rollback fails, backups remain in a hidden
 `.fb-extract-backup-*` directory for an administrator to recover.
 ZIP downloads preserve empty directories. Copies of folders preserve symbolic
 links without following them; links outside the configured root remain inaccessible.
-Transfers check conflicts before starting, but an I/O failure can still leave a
-multi-item transfer partially completed.
+Multiple transfers are unavailable on non-filesystem storage. Filesystem
+transfers stage copies, so they require additional disk space. On an I/O failure
+the plugin attempts to restore all entries; if rollback fails, hidden
+`.fb-transfer-*` and `.fb-transfer-source-*` directories retain recovery data
+and their paths are logged. A cleanup error after a completed transfer is
+reported separately so it is not mistaken for a failed transfer.
+This does not guarantee atomicity after process interruption or concurrent
+changes by other processes.
 
 ### Browser tests
 

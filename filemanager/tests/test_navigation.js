@@ -100,5 +100,34 @@ browser.toast = (message) => { throw new Error(message); };
   assert.strictEqual(picker.children[1].tagName, "button");
   picker.children[1].handlers.click();
   assert.strictEqual(picker.children[1].attributes["aria-pressed"], "true");
+
+  context.fetch = async () => ({
+    ok: false,
+    json: async () => ({ ok: false, error: "cleanup failed", completed: true }),
+  });
+  browser._csrfToken = () => "";
+  await assert.rejects(browser._apiPostJson("/transfer", {}), (error) =>
+    error.message === "cleanup failed" && error.operationCompleted === true
+  );
+  let closed = false;
+  let refreshed = false;
+  browser.closeModal = () => { closed = true; };
+  browser.refreshTree = async () => { refreshed = true; };
+  browser._apiPostJson = async () => {
+    const error = new Error("cleanup failed");
+    error.operationCompleted = true;
+    throw error;
+  };
+  await modal.footer.children[1].handlers.click();
+  assert.strictEqual(closed, true);
+  assert.strictEqual(refreshed, true);
+
+  let dragRefreshed = false;
+  browser.refreshAll = async ({ notify }) => { dragRefreshed = notify === false; };
+  browser._readInternalDrag = () => [{ path: "source/a.txt", is_dir: false }];
+  const dropTarget = new Element("div");
+  browser._bindInternalDropTarget(dropTarget, "destination");
+  await dropTarget.handlers.drop({ preventDefault() {}, stopPropagation() {} });
+  assert.strictEqual(dragRefreshed, true);
   console.log("file manager navigation: ok");
 })().catch((error) => { console.error(error); process.exitCode = 1; });

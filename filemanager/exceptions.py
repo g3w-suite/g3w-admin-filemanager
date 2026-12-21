@@ -37,6 +37,16 @@ class FileTooLargeError(FileManagerError):
     status_code = 413
 
 
+class TransferError(FileManagerError):
+    """Raised when a transfer cannot complete or recover."""
+
+    status_code = 500
+
+    def __init__(self, message, *, completed=False):
+        super().__init__(message)
+        self.completed = completed
+
+
 class UnsupportedOperationError(FileManagerError):
     """Raised when an action is invalid for the target entry type or format."""
 
