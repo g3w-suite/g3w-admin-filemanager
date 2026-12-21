@@ -1,0 +1,1081 @@
+"""Storage-agnostic backend service for filemanager."""
+
+from __future__ import annotations
+
+import fnmatch
+import gzip
+import mimetypes
+import os
+import posixpath
+import shutil
+import tarfile
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+import py7zr
+from django.core.files.base import ContentFile
+from django.core.files.storage import FileSystemStorage, Storage
+from django.utils.translation import gettext as _
+
+from .conf import FileManagerConfigData, resolve_storage
+from .exceptions import (
+    EntryConflictError,
+    EntryNotFoundError,
+    FileTooLargeError,
+    InvalidPathError,
+    PermissionDeniedError,
+    UnsupportedOperationError,
+)
+
+
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".avif", ".svg"}
+PDF_EXTENSIONS = {".pdf"}
+ARCHIVE_EXTENSIONS = {".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar"}
+EXTENSIONLESS_EDITABLE_NAMES = {"README", "LICENSE", "Makefile", "Dockerfile"}
+
+# Only passive media formats may be rendered inline; HTML/SVG remain attachment-only to prevent XSS.
+SAFE_INLINE_MIME_TYPES = {
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/avif",
+    "application/pdf",
+}
+
+SORT_FIELDS = {"name", "size", "modified", "actions"}
+
+
+@dataclass(frozen=True)
+class DownloadHandle:
+    """Descriptor returned when opening a file for download or inline preview."""
+
+    stream: object
+    filename: str
+    mime_type: str
+    size: int | None
+    allow_inline: bool
+
+
+class FileManagerService:
+    """Encapsulates all validated filesystem/storage operations within a root."""
+
+    def __init__(
+        self,
+        root_dir: str | Path | None = None,
+        storage: Storage | None = None,
+        config: FileManagerConfigData | None = None,
+    ) -> None:
+        self.config = config or FileManagerConfigData.from_settings()
+        self.storage = resolve_storage(root_dir=root_dir, storage=storage)
+        self.is_local_fs = isinstance(self.storage, FileSystemStorage)
+        self._root_real = (
+            Path(self.storage.location).resolve() if self.is_local_fs else None
+        )
+
+    # ------------------------------------------------------------------
+    # Path normalization & security guards
+    # ------------------------------------------------------------------
+    def _is_hidden_name(self, name: str) -> bool:
+        return any(fnmatch.fnmatch(name, pat) for pat in self.config.hidden_patterns)
+
+    def normalize_rel_path(self, rel_path: str | None) -> str:
+        """Validate and normalize a relative POSIX path inside the root."""
+        if rel_path is None:
+            return ""
+        if not isinstance(rel_path, str):
+            raise InvalidPathError(_("Path must be a string."))
+        raw = rel_path.strip()
+        if not raw:
+            return ""
+        if "\x00" in raw or "\\" in raw or raw.startswith("/"):
+            raise InvalidPathError(_("Invalid path characters or absolute path."))
+
+        trimmed = raw.rstrip("/")
+        if not trimmed:
+            return ""
+
+        parts = trimmed.split("/")
+        for part in parts:
+            if part in {"", ".", ".."}:
+                raise InvalidPathError(_("Path traversal segments are not allowed."))
+            if self._is_hidden_name(part):
+                raise InvalidPathError(_("Access to hidden entries is not allowed."))
+
+        normalized = posixpath.join(*parts)
+        if self.is_local_fs:
+            self._ensure_local_containment(normalized)
+        return normalized
+
+    def validate_entry_name(self, name: str) -> str:
+        """Validate a single file or directory name (no path separators)."""
+        if not isinstance(name, str):
+            raise InvalidPathError(_("Entry name must be a string."))
+        cleaned = name.strip()
+        if (
+            not cleaned
+            or cleaned in {".", ".."}
+            or "/" in cleaned
+            or "\\" in cleaned
+            or "\x00" in cleaned
+        ):
+            raise InvalidPathError(_("Invalid file or folder name."))
+        if self._is_hidden_name(cleaned):
+            raise InvalidPathError(_("Hidden entry names are not allowed."))
+        return cleaned
+
+    def _local_path(self, rel_path: str) -> Path:
+        if not self.is_local_fs or self._root_real is None:
+            raise UnsupportedOperationError(
+                _("Local filesystem path unavailable for this storage.")
+            )
+        candidate = (
+            Path(self.storage.location, rel_path)
+            if rel_path
+            else Path(self.storage.location)
+        )
+        return candidate
+
+    def _ensure_local_containment(self, rel_path: str) -> Path:
+        """Verify that neither candidate nor any symlink target escapes root."""
+        assert self._root_real is not None
+        candidate = self._local_path(rel_path)
+        resolved = Path(os.path.realpath(candidate))
+        if resolved != self._root_real and not resolved.is_relative_to(self._root_real):
+            raise InvalidPathError(_("Path escapes configured root directory."))
+        return candidate
+
+    def _is_safe_local_entry(self, rel_path: str) -> bool:
+        if not self.is_local_fs or self._root_real is None:
+            return True
+        try:
+            self._ensure_local_containment(rel_path)
+            return True
+        except InvalidPathError:
+            return False
+
+    def _require_writable(self) -> None:
+        if self.config.read_only:
+            raise PermissionDeniedError(_("File manager is configured in read-only mode."))
+
+    # ------------------------------------------------------------------
+    # Entry metadata helpers
+    # ------------------------------------------------------------------
+    def _entry_exists(self, rel_path: str) -> bool:
+        if not rel_path:
+            return True
+        if self.is_local_fs:
+            candidate = self._ensure_local_containment(rel_path)
+            return candidate.exists()
+        if self.storage.exists(rel_path):
+            return True
+        return self._is_dir(rel_path)
+
+    def _is_dir(self, rel_path: str) -> bool:
+        if not rel_path:
+            return True
+        if self.is_local_fs:
+            return self._ensure_local_containment(rel_path).is_dir()
+        parent = posixpath.dirname(rel_path)
+        name = posixpath.basename(rel_path)
+        try:
+            dirs, _ = self.storage.listdir(parent)
+            return name in dirs
+        except Exception:
+            return False
+
+    def _is_file(self, rel_path: str) -> bool:
+        if not rel_path:
+            return False
+        if self.is_local_fs:
+            return self._ensure_local_containment(rel_path).is_file()
+        return self.storage.exists(rel_path) and not self._is_dir(rel_path)
+
+    def _is_editable_name(self, name: str) -> bool:
+        ext = posixpath.splitext(name)[1].lower()
+        return ext in self.config.editable_extensions or name in EXTENSIONLESS_EDITABLE_NAMES
+
+    def _categorize_entry(self, name: str, is_dir: bool) -> tuple[str, str, bool, bool]:
+        if is_dir:
+            return "folder", "inode/directory", False, False
+        ext = posixpath.splitext(name)[1].lower()
+        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        editable = self._is_editable_name(name)
+        if ext in IMAGE_EXTENSIONS:
+            return "image", mime_type, editable, mime_type in SAFE_INLINE_MIME_TYPES
+        if ext in PDF_EXTENSIONS:
+            return "pdf", mime_type, False, True
+        if ext in ARCHIVE_EXTENSIONS:
+            return "archive", mime_type, False, False
+        if editable or mime_type.startswith("text/"):
+            return "text", mime_type, editable, True
+        return "other", mime_type, False, False
+
+    def _build_entry_dict(self, rel_path: str, is_dir: bool) -> dict:
+        name = posixpath.basename(rel_path)
+        category, mime_type, editable, previewable = self._categorize_entry(name, is_dir)
+        size = None
+        modified_iso = None
+        modified_ts = 0.0
+
+        if self.is_local_fs:
+            stat = self._local_path(rel_path).stat()
+            if not is_dir:
+                size = stat.st_size
+            dt = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+            modified_iso = dt.isoformat()
+            modified_ts = stat.st_mtime
+        else:
+            if not is_dir:
+                try:
+                    size = self.storage.size(rel_path)
+                except Exception:
+                    size = None
+                try:
+                    dt = self.storage.get_modified_time(rel_path)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    modified_iso = dt.isoformat()
+                    modified_ts = dt.timestamp()
+                except Exception:
+                    modified_iso = None
+
+        return {
+            "name": name,
+            "path": rel_path,
+            "is_dir": is_dir,
+            "size": size,
+            "modified_at": modified_iso,
+            "_modified_ts": modified_ts,
+            "mime_type": mime_type,
+            "category": category,
+            "editable": editable and not self.config.read_only,
+            "previewable": previewable,
+        }
+
+    def _build_breadcrumbs(self, rel_path: str) -> list[dict]:
+        crumbs = [{"name": self.config.root_label, "path": ""}]
+        if not rel_path:
+            return crumbs
+        acc = []
+        for part in rel_path.split("/"):
+            acc.append(part)
+            crumbs.append({"name": part, "path": "/".join(acc)})
+        return crumbs
+
+    def _list_raw_children(self, rel_path: str) -> tuple[list[str], list[str]]:
+        if self.is_local_fs:
+            dir_path = self._ensure_local_containment(rel_path)
+            if not dir_path.exists():
+                raise EntryNotFoundError(
+                    _("Directory '%(path)s' does not exist.") % {"path": rel_path}
+                )
+            if not dir_path.is_dir():
+                raise UnsupportedOperationError(
+                    _("'%(path)s' is not a directory.") % {"path": rel_path}
+                )
+            dirs: list[str] = []
+            files: list[str] = []
+            with os.scandir(dir_path) as entries:
+                for entry in entries:
+                    if self._is_hidden_name(entry.name):
+                        continue
+                    child_rel = posixpath.join(rel_path, entry.name) if rel_path else entry.name
+                    if not self._is_safe_local_entry(child_rel):
+                        continue
+                    if entry.is_dir():
+                        dirs.append(entry.name)
+                    elif entry.is_file():
+                        files.append(entry.name)
+            return dirs, files
+
+        if rel_path and not self._is_dir(rel_path):
+            raise EntryNotFoundError(
+                _("Directory '%(path)s' does not exist.") % {"path": rel_path}
+            )
+        dirs, files = self.storage.listdir(rel_path)
+        return (
+            [d for d in dirs if not self._is_hidden_name(d)],
+            [f for f in files if not self._is_hidden_name(f)],
+        )
+
+    # ------------------------------------------------------------------
+    # Public read operations
+    # ------------------------------------------------------------------
+    def list_dir(
+        self,
+        rel_path: str = "",
+        sort_by: str = "name",
+        order: str = "asc",
+        query: str = "",
+    ) -> dict:
+        """List directory contents with breadcrumbs, filtering, and sorting."""
+        norm_path = self.normalize_rel_path(rel_path)
+        sort_field = sort_by if sort_by in SORT_FIELDS else "name"
+        reverse = order.lower() == "desc"
+        needle = (query or "").strip().lower()
+
+        dir_names, file_names = self._list_raw_children(norm_path)
+        entries: list[dict] = []
+
+        for is_dir, names in ((True, dir_names), (False, file_names)):
+            for name in names:
+                if needle and needle not in name.lower():
+                    continue
+                child_rel = posixpath.join(norm_path, name) if norm_path else name
+                entries.append(self._build_entry_dict(child_rel, is_dir=is_dir))
+
+        def sort_key(item: dict):
+            if sort_field == "size":
+                return (item["size"] if item["size"] is not None else -1, item["name"].lower())
+            if sort_field == "modified":
+                return (item["_modified_ts"], item["name"].lower())
+            if sort_field == "actions":
+                return (
+                    2 if item["editable"] else (1 if item["previewable"] else 0),
+                    item["category"],
+                    item["name"].lower(),
+                )
+            return item["name"].lower()
+
+        folders = [e for e in entries if e["is_dir"]]
+        files = [e for e in entries if not e["is_dir"]]
+        folders.sort(key=sort_key, reverse=reverse)
+        files.sort(key=sort_key, reverse=reverse)
+
+        ordered = folders + files
+        for item in ordered:
+            item.pop("_modified_ts", None)
+
+        return {
+            "path": norm_path,
+            "parent": posixpath.dirname(norm_path) if norm_path else None,
+            "breadcrumbs": self._build_breadcrumbs(norm_path),
+            "entries": ordered,
+            "counts": {"folders": len(folders), "files": len(files)},
+        }
+
+    def tree(self, rel_path: str = "", max_depth: int = 2) -> list[dict]:
+        """Return directory hierarchy starting at rel_path up to max_depth."""
+        norm_path = self.normalize_rel_path(rel_path)
+        depth_limit = max(1, min(int(max_depth), 5))
+
+        def walk(current_path: str, depth: int) -> list[dict]:
+            dirs, _ = self._list_raw_children(current_path)
+            nodes = []
+            for name in sorted(dirs, key=str.lower):
+                child_rel = posixpath.join(current_path, name) if current_path else name
+                sub_dirs, _ = self._list_raw_children(child_rel)
+                children = walk(child_rel, depth + 1) if depth < depth_limit else []
+                nodes.append(
+                    {
+                        "name": name,
+                        "path": child_rel,
+                        "has_children": bool(sub_dirs),
+                        "children": children,
+                    }
+                )
+            return nodes
+
+        return walk(norm_path, 1)
+
+    # ------------------------------------------------------------------
+    # Write / mutation operations
+    # ------------------------------------------------------------------
+    def create_folder(self, parent_path: str, name: str) -> dict:
+        """Create a new subdirectory inside parent_path."""
+        self._require_writable()
+        parent_norm = self.normalize_rel_path(parent_path)
+        folder_name = self.validate_entry_name(name)
+        target_rel = posixpath.join(parent_norm, folder_name) if parent_norm else folder_name
+
+        if not self._is_dir(parent_norm):
+            raise EntryNotFoundError(
+                _("Parent directory '%(path)s' does not exist.") % {"path": parent_norm}
+            )
+        if self._entry_exists(target_rel):
+            raise EntryConflictError(
+                _("'%(name)s' already exists.") % {"name": folder_name}
+            )
+
+        if self.is_local_fs:
+            target_abs = self._ensure_local_containment(target_rel)
+            target_abs.mkdir(parents=False, exist_ok=False)
+        else:
+            raise UnsupportedOperationError(
+                _("Creating empty directories requires a filesystem-backed storage.")
+            )
+        return self._build_entry_summary(target_rel, is_dir=True)
+
+    def create_file(self, parent_path: str, name: str, content: str = "") -> dict:
+        """Create a new text file inside parent_path."""
+        self._require_writable()
+        parent_norm = self.normalize_rel_path(parent_path)
+        file_name = self.validate_entry_name(name)
+        target_rel = posixpath.join(parent_norm, file_name) if parent_norm else file_name
+
+        if not self._is_dir(parent_norm):
+            raise EntryNotFoundError(
+                _("Parent directory '%(path)s' does not exist.") % {"path": parent_norm}
+            )
+        if self._entry_exists(target_rel):
+            raise EntryConflictError(
+                _("'%(name)s' already exists.") % {"name": file_name}
+            )
+
+        self._validate_upload_extension(file_name)
+        encoded = (content or "").encode("utf-8")
+        if len(encoded) > self.config.max_edit_size:
+            raise FileTooLargeError(_("File content exceeds maximum editable size."))
+
+        self._save_exact_bytes(target_rel, encoded, overwrite=False)
+        return self._build_entry_summary(target_rel, is_dir=False)
+
+    def upload_files(
+        self,
+        parent_path: str,
+        files: Iterable,
+        conflict: str = "rename",
+    ) -> list[dict]:
+        """Save uploaded files into parent_path using conflict strategy (rename|overwrite|skip)."""
+        self._require_writable()
+        if conflict not in {"rename", "overwrite", "skip"}:
+            raise UnsupportedOperationError(
+                _("Conflict strategy must be rename, overwrite, or skip.")
+            )
+
+        parent_norm = self.normalize_rel_path(parent_path)
+        if not self._is_dir(parent_norm):
+            raise EntryNotFoundError(
+                _("Parent directory '%(path)s' does not exist.") % {"path": parent_norm}
+            )
+
+        results: list[dict] = []
+        for uploaded in files:
+            safe_name = self.validate_entry_name(uploaded.name)
+            self._validate_upload_extension(safe_name)
+            size = getattr(uploaded, "size", None)
+            if size is not None and size > self.config.max_upload_size:
+                raise FileTooLargeError(
+                    _("'%(name)s' exceeds maximum upload size (%(limit)s bytes).")
+                    % {"name": safe_name, "limit": self.config.max_upload_size}
+                )
+
+            target_rel = posixpath.join(parent_norm, safe_name) if parent_norm else safe_name
+            status = "uploaded"
+
+            if self._entry_exists(target_rel):
+                if self._is_dir(target_rel):
+                    raise EntryConflictError(
+                        _("A folder named '%(name)s' already exists.") % {"name": safe_name}
+                    )
+                if conflict == "skip":
+                    results.append({"name": safe_name, "path": target_rel, "status": "skipped"})
+                    continue
+                if conflict == "rename":
+                    target_rel = self._unique_rel_path(parent_norm, safe_name)
+                    status = "renamed"
+                elif conflict == "overwrite":
+                    status = "overwritten"
+
+            self._save_uploaded_file(target_rel, uploaded, overwrite=(conflict == "overwrite"))
+            entry = self._build_entry_summary(target_rel, is_dir=False)
+            entry["status"] = status
+            results.append(entry)
+
+        return results
+
+    def extract_archive(self, rel_path: str, overwrite: bool = False) -> list[dict]:
+        """Extract a supported archive into its current directory."""
+        self._require_writable()
+        archive_rel = self.normalize_rel_path(rel_path)
+        if not archive_rel or not self._entry_exists(archive_rel):
+            raise EntryNotFoundError(_("'%(path)s' does not exist.") % {"path": archive_rel})
+        if self._is_dir(archive_rel):
+            raise UnsupportedOperationError(_("Folders cannot be extracted."))
+        if not self.is_local_fs:
+            raise UnsupportedOperationError(
+                _("Archive extraction requires a filesystem-backed storage.")
+            )
+
+        destination_rel = posixpath.dirname(archive_rel)
+        destination_abs = self._ensure_local_containment(destination_rel)
+        name = archive_rel.lower()
+        with tempfile.TemporaryDirectory(
+            prefix=".fb-extract-", dir=destination_abs
+        ) as staging_name:
+            staging = Path(staging_name)
+            if name.endswith(".zip"):
+                members = self._extract_zip(archive_rel, staging)
+            elif name.endswith(
+                (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar.xz", ".txz")
+            ):
+                members = self._extract_tar(archive_rel, staging)
+            elif name.endswith(".7z"):
+                members = self._extract_7z(archive_rel, staging)
+            elif name.endswith(".gz"):
+                members = self._extract_gzip(archive_rel, staging)
+            else:
+                raise UnsupportedOperationError(
+                    _("Supported archive formats: ZIP, 7Z, TAR, TAR.GZ, and GZ.")
+                )
+            return self._commit_extracted_files(archive_rel, staging, members, overwrite)
+
+    def extract_zip(self, rel_path: str, overwrite: bool = False) -> list[dict]:
+        """Backward-compatible ZIP extraction entry point."""
+        return self.extract_archive(rel_path, overwrite)
+
+    def _extract_zip(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
+        members: list[tuple[str, int]] = []
+        try:
+            with self.storage.open(archive_rel, "rb") as source:
+                with zipfile.ZipFile(source) as archive:
+                    entries = []
+                    for info in archive.infolist():
+                        member = self._validate_archive_member_name(
+                            info.filename, bool(info.external_attr >> 16 & 0o170000 == 0o120000)
+                        )
+                        if not info.is_dir():
+                            entries.append((member, info.file_size, info))
+                    self._validate_archive_members(entries)
+                    for member, _, info in entries:
+                        target = staging / Path(*member.split("/"))
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with archive.open(info) as src, target.open("wb") as dst:
+                            self._copy_extracted_stream(src, dst)
+                        members.append((member, target.stat().st_size))
+            return members
+        except (zipfile.BadZipFile, RuntimeError) as exc:
+            raise UnsupportedOperationError(_("Invalid or password-protected ZIP archive.")) from exc
+
+    def _extract_tar(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
+        members: list[tuple[str, int]] = []
+        try:
+            with self.storage.open(archive_rel, "rb") as source:
+                with tarfile.open(fileobj=source, mode="r:*") as archive:
+                    entries = []
+                    for info in archive:
+                        member = self._validate_archive_member_name(
+                            info.name, not (info.isfile() or info.isdir())
+                        )
+                        if info.isfile():
+                            entries.append((member, info.size, info))
+                    self._validate_archive_members(entries)
+                    for member, _, info in entries:
+                        target = staging / Path(*member.split("/"))
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        stream = archive.extractfile(info)
+                        if stream is None:
+                            raise UnsupportedOperationError(_("Invalid archive entry."))
+                        with stream, target.open("wb") as dst:
+                            self._copy_extracted_stream(stream, dst)
+                        members.append((member, target.stat().st_size))
+            return members
+        except (tarfile.TarError, EOFError, OSError) as exc:
+            raise UnsupportedOperationError(_("Invalid TAR archive.")) from exc
+
+    def _extract_7z(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
+        try:
+            with py7zr.SevenZipFile(self._local_path(archive_rel), mode="r") as archive:
+                entries = [
+                    (
+                        self._validate_archive_member_name(info.filename, info.is_symlink),
+                        info.uncompressed,
+                        None,
+                    )
+                    for info in archive.list()
+                    if not info.is_directory
+                ]
+                self._validate_archive_members(entries)
+                archive.extract(path=staging)
+            members = []
+            for member, _, _ in entries:
+                target = staging / Path(*member.split("/"))
+                if not target.is_file() or target.is_symlink():
+                    raise InvalidPathError(_("Archive contains an invalid entry."))
+                members.append((member, target.stat().st_size))
+            return members
+        except (
+            py7zr.Bad7zFile,
+            py7zr.PasswordRequired,
+            py7zr.exceptions.ArchiveError,
+            py7zr.exceptions.AbsolutePathError,
+        ) as exc:
+            raise UnsupportedOperationError(_("Invalid or password-protected 7Z archive.")) from exc
+
+    def _extract_gzip(self, archive_rel: str, staging: Path) -> list[tuple[str, int]]:
+        output_name = self.validate_entry_name(posixpath.basename(archive_rel)[:-3])
+        target = staging / output_name
+        try:
+            with gzip.open(self._local_path(archive_rel), "rb") as source, target.open("wb") as dst:
+                self._copy_extracted_stream(source, dst)
+            return [(output_name, target.stat().st_size)]
+        except (gzip.BadGzipFile, EOFError, OSError) as exc:
+            raise UnsupportedOperationError(_("Invalid GZ archive.")) from exc
+
+    def _copy_extracted_stream(self, source, destination) -> int:
+        written = 0
+        while chunk := source.read(1024 * 1024):
+            written += len(chunk)
+            if written > self.config.zip_max_size:
+                raise FileTooLargeError(
+                    _("Archive exceeds maximum total size (%(limit)s bytes).")
+                    % {"limit": self.config.zip_max_size}
+                )
+            destination.write(chunk)
+        return written
+
+    def _validate_archive_members(self, members: list[tuple[str, int, object]]) -> None:
+        if not members:
+            raise UnsupportedOperationError(_("Archive contains no files."))
+        paths = [member for member, _, _ in members]
+        if len(paths) != len(set(paths)):
+            raise InvalidPathError(_("Archive contains duplicate entries."))
+        file_paths = set(paths)
+        for member in file_paths:
+            parent = posixpath.dirname(member)
+            while parent:
+                if parent in file_paths:
+                    raise InvalidPathError(_("Archive contains conflicting file paths."))
+                parent = posixpath.dirname(parent)
+        if len(paths) > self.config.zip_max_files:
+            raise FileTooLargeError(
+                _("Archive exceeds maximum file limit (%(limit)s).")
+                % {"limit": self.config.zip_max_files}
+            )
+        if sum(size for _, size, _ in members) > self.config.zip_max_size:
+            raise FileTooLargeError(
+                _("Archive exceeds maximum total size (%(limit)s bytes).")
+                % {"limit": self.config.zip_max_size}
+            )
+
+    def _commit_extracted_files(
+        self,
+        archive_rel: str,
+        staging: Path,
+        members: list[tuple[str, int]],
+        overwrite: bool,
+    ) -> list[dict]:
+        destination_rel = posixpath.dirname(archive_rel)
+        if sum(size for _, size in members) > self.config.zip_max_size:
+            raise FileTooLargeError(
+                _("Archive exceeds maximum total size (%(limit)s bytes).")
+                % {"limit": self.config.zip_max_size}
+            )
+        for member, _size in members:
+            target_rel = posixpath.join(destination_rel, member) if destination_rel else member
+            if self._entry_exists(target_rel) and (
+                not overwrite or self._is_dir(target_rel)
+            ):
+                raise EntryConflictError(_("'%(path)s' already exists.") % {"path": member})
+            partial = destination_rel
+            for part in member.split("/")[:-1]:
+                partial = posixpath.join(partial, part) if partial else part
+                if self._entry_exists(partial) and not self._is_dir(partial):
+                    raise EntryConflictError(
+                        _("'%(path)s' is not a directory.") % {"path": partial}
+                    )
+
+        for member, _size in members:
+            source = staging / Path(*member.split("/"))
+            target_rel = posixpath.join(destination_rel, member) if destination_rel else member
+            target = self._ensure_local_containment(target_rel)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+
+        return [
+            self._build_entry_summary(
+                posixpath.join(destination_rel, member) if destination_rel else member,
+                is_dir=False,
+            )
+            for member, _size in members
+        ]
+
+    def _validate_archive_member_name(self, name: str, is_link: bool) -> str:
+        if is_link:
+            raise InvalidPathError(_("Archive contains a symbolic link."))
+        if not name or name.startswith("/") or "\\" in name:
+            raise InvalidPathError(_("Archive contains an invalid path."))
+        raw_parts = name.rstrip("/").split("/")
+        if not raw_parts or any(part in {"", ".", ".."} for part in raw_parts):
+            raise InvalidPathError(_("Archive contains path traversal segments."))
+        return posixpath.join(*(self.validate_entry_name(part) for part in raw_parts))
+
+    def rename(self, rel_path: str, new_name: str) -> dict:
+        """Rename a file or directory within its parent directory."""
+        self._require_writable()
+        src_norm = self.normalize_rel_path(rel_path)
+        if not src_norm:
+            raise InvalidPathError(_("Cannot rename the root directory."))
+        if not self._entry_exists(src_norm):
+            raise EntryNotFoundError(
+                _("'%(path)s' does not exist.") % {"path": src_norm}
+            )
+
+        clean_name = self.validate_entry_name(new_name)
+        parent = posixpath.dirname(src_norm)
+        dst_norm = posixpath.join(parent, clean_name) if parent else clean_name
+        if dst_norm == src_norm:
+            return self._build_entry_summary(src_norm, is_dir=self._is_dir(src_norm))
+        if self._entry_exists(dst_norm):
+            raise EntryConflictError(
+                _("'%(name)s' already exists.") % {"name": clean_name}
+            )
+
+        is_dir = self._is_dir(src_norm)
+        self._move_single(src_norm, dst_norm, is_dir=is_dir)
+        return self._build_entry_summary(dst_norm, is_dir=is_dir)
+
+    def transfer(
+        self,
+        sources: Iterable[str],
+        destination: str,
+        mode: str = "move",
+        conflict: str = "fail",
+    ) -> list[dict]:
+        """Move or copy one or more entries into destination directory."""
+        self._require_writable()
+        if mode not in {"move", "copy"}:
+            raise UnsupportedOperationError(_("Transfer mode must be 'move' or 'copy'."))
+        if conflict not in {"fail", "overwrite", "rename"}:
+            raise UnsupportedOperationError(
+                _("Conflict strategy must be 'fail', 'overwrite', or 'rename'.")
+            )
+
+        dst_dir = self.normalize_rel_path(destination)
+        if not self._is_dir(dst_dir):
+            raise EntryNotFoundError(
+                _("Destination directory '%(path)s' does not exist.") % {"path": dst_dir}
+            )
+
+        source_list = [self.normalize_rel_path(s) for s in sources]
+        if not source_list:
+            raise UnsupportedOperationError(_("No source paths provided."))
+
+        results: list[dict] = []
+        for src in source_list:
+            if not src:
+                raise InvalidPathError(_("Cannot move or copy the root directory."))
+            if not self._entry_exists(src):
+                raise EntryNotFoundError(_("'%(path)s' does not exist.") % {"path": src})
+
+            is_dir = self._is_dir(src)
+            if is_dir and (dst_dir == src or dst_dir.startswith(f"{src}/")):
+                if mode == "move":
+                    raise InvalidPathError(
+                        _("Cannot move '%(path)s' inside itself.") % {"path": src}
+                    )
+                raise InvalidPathError(
+                    _("Cannot copy '%(path)s' inside itself.") % {"path": src}
+                )
+
+            name = posixpath.basename(src)
+            target = posixpath.join(dst_dir, name) if dst_dir else name
+            if target == src:
+                if mode == "move":
+                    results.append(self._build_entry_summary(src, is_dir=is_dir))
+                    continue
+                target = self._unique_rel_path(dst_dir, name)
+
+            if self._entry_exists(target):
+                if conflict == "fail":
+                    raise EntryConflictError(
+                        _("'%(name)s' already exists in destination.") % {"name": name}
+                    )
+                if conflict == "rename":
+                    target = self._unique_rel_path(dst_dir, name)
+                elif conflict == "overwrite":
+                    if self._is_dir(target) != is_dir:
+                        raise EntryConflictError(
+                            _("Type mismatch at destination for '%(name)s'.") % {"name": name}
+                        )
+                    self._delete_single(target)
+
+            if mode == "move":
+                self._move_single(src, target, is_dir=is_dir)
+            else:
+                self._copy_single(src, target, is_dir=is_dir)
+            results.append(self._build_entry_summary(target, is_dir=is_dir))
+
+        return results
+
+    def delete(self, paths: Iterable[str]) -> list[str]:
+        """Delete one or more files or directories recursively."""
+        self._require_writable()
+        norm_paths = [self.normalize_rel_path(p) for p in paths]
+        if not norm_paths:
+            raise UnsupportedOperationError(_("No paths provided for deletion."))
+
+        for p in norm_paths:
+            if not p:
+                raise InvalidPathError(_("Cannot delete the root directory."))
+            if not self._entry_exists(p):
+                raise EntryNotFoundError(_("'%(path)s' does not exist.") % {"path": p})
+
+        deleted: list[str] = []
+        for p in norm_paths:
+            if self._entry_exists(p):
+                self._delete_single(p)
+            deleted.append(p)
+        return deleted
+
+    # ------------------------------------------------------------------
+    # Text editor operations
+    # ------------------------------------------------------------------
+    def read_text(self, rel_path: str) -> dict:
+        """Read UTF-8 text content of an editable file."""
+        norm_path = self.normalize_rel_path(rel_path)
+        if not norm_path or not self._is_file(norm_path):
+            raise EntryNotFoundError(_("File '%(path)s' does not exist.") % {"path": rel_path})
+
+        name = posixpath.basename(norm_path)
+        if not self._is_editable_name(name):
+            raise UnsupportedOperationError(
+                _("'%(name)s' is not an editable text file.") % {"name": name}
+            )
+
+        size = self.storage.size(norm_path)
+        if size > self.config.max_edit_size:
+            raise FileTooLargeError(
+                _("'%(name)s' exceeds maximum editable size (%(limit)s bytes).")
+                % {"name": name, "limit": self.config.max_edit_size}
+            )
+
+        with self.storage.open(norm_path, "rb") as fh:
+            raw = fh.read()
+        if b"\x00" in raw:
+            raise UnsupportedOperationError(
+                _("'%(name)s' appears to be a binary file.") % {"name": name}
+            )
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise UnsupportedOperationError(
+                _("'%(name)s' is not valid UTF-8 text.") % {"name": name}
+            ) from exc
+
+        entry = self._build_entry_summary(norm_path, is_dir=False)
+        entry["content"] = text
+        return entry
+
+    def write_text(self, rel_path: str, content: str) -> dict:
+        """Overwrite an existing editable text file with UTF-8 content."""
+        self._require_writable()
+        norm_path = self.normalize_rel_path(rel_path)
+        if not norm_path or not self._is_file(norm_path):
+            raise EntryNotFoundError(_("File '%(path)s' does not exist.") % {"path": rel_path})
+
+        name = posixpath.basename(norm_path)
+        if not self._is_editable_name(name):
+            raise UnsupportedOperationError(
+                _("'%(name)s' is not an editable text file.") % {"name": name}
+            )
+
+        encoded = (content if content is not None else "").encode("utf-8")
+        if len(encoded) > self.config.max_edit_size:
+            raise FileTooLargeError(
+                _("Content exceeds maximum editable size (%(limit)s bytes).")
+                % {"limit": self.config.max_edit_size}
+            )
+
+        self._save_exact_bytes(norm_path, encoded, overwrite=True)
+        return self._build_entry_summary(norm_path, is_dir=False)
+
+    # ------------------------------------------------------------------
+    # Download & ZIP streaming
+    # ------------------------------------------------------------------
+    def open_for_download(self, rel_path: str) -> DownloadHandle:
+        """Open a single file stream for download or safe inline preview."""
+        norm_path = self.normalize_rel_path(rel_path)
+        if not norm_path or not self._is_file(norm_path):
+            raise EntryNotFoundError(_("File '%(path)s' does not exist.") % {"path": rel_path})
+
+        name = posixpath.basename(norm_path)
+        mime_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+        size = self.storage.size(norm_path)
+        stream = self.storage.open(norm_path, "rb")
+        allow_inline = mime_type in SAFE_INLINE_MIME_TYPES
+        return DownloadHandle(
+            stream=stream,
+            filename=name,
+            mime_type=mime_type,
+            size=size,
+            allow_inline=allow_inline,
+        )
+
+    def build_zip_stream(self, paths: Iterable[str]) -> tuple[tempfile.SpooledTemporaryFile, str]:
+        """Package selected files and folders into a spooled ZIP stream."""
+        norm_paths = [self.normalize_rel_path(p) for p in paths]
+        if not norm_paths:
+            raise UnsupportedOperationError(_("Select at least one file or folder to zip."))
+
+        collected: list[tuple[str, str]] = []
+        total_size = 0
+
+        def add_file(file_rel: str, arcname: str) -> None:
+            nonlocal total_size
+            if len(collected) >= self.config.zip_max_files:
+                raise FileTooLargeError(
+                    _("Archive exceeds maximum file limit (%(limit)s).")
+                    % {"limit": self.config.zip_max_files}
+                )
+            file_size = self.storage.size(file_rel)
+            total_size += file_size
+            if total_size > self.config.zip_max_size:
+                raise FileTooLargeError(
+                    _("Archive exceeds maximum total size (%(limit)s bytes).")
+                    % {"limit": self.config.zip_max_size}
+                )
+            collected.append((file_rel, arcname))
+
+        def walk_dir(dir_rel: str, arc_prefix: str) -> None:
+            dirs, files = self._list_raw_children(dir_rel)
+            for fname in files:
+                f_rel = posixpath.join(dir_rel, fname) if dir_rel else fname
+                f_arc = posixpath.join(arc_prefix, fname) if arc_prefix else fname
+                add_file(f_rel, f_arc)
+            for dname in dirs:
+                d_rel = posixpath.join(dir_rel, dname) if dir_rel else dname
+                d_arc = posixpath.join(arc_prefix, dname) if arc_prefix else dname
+                walk_dir(d_rel, d_arc)
+
+        for p in norm_paths:
+            if not p:
+                walk_dir("", self.config.root_label)
+                continue
+            if not self._entry_exists(p):
+                raise EntryNotFoundError(_("'%(path)s' does not exist.") % {"path": p})
+            base_name = posixpath.basename(p)
+            if self._is_dir(p):
+                walk_dir(p, base_name)
+            else:
+                add_file(p, base_name)
+
+        spooled = tempfile.SpooledTemporaryFile(max_size=10 * 1024 * 1024)
+        with zipfile.ZipFile(spooled, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_rel, arcname in collected:
+                with self.storage.open(file_rel, "rb") as fh:
+                    zf.writestr(arcname, fh.read())
+        spooled.seek(0)
+
+        if len(norm_paths) == 1 and norm_paths[0]:
+            zip_name = f"{posixpath.basename(norm_paths[0])}.zip"
+        else:
+            zip_name = "files.zip"
+        return spooled, zip_name
+
+    # ------------------------------------------------------------------
+    # Internal low-level storage primitives
+    # ------------------------------------------------------------------
+    def _build_entry_summary(self, rel_path: str, is_dir: bool) -> dict:
+        entry = self._build_entry_dict(rel_path, is_dir=is_dir)
+        entry.pop("_modified_ts", None)
+        return entry
+
+    def _validate_upload_extension(self, filename: str) -> None:
+        ext = posixpath.splitext(filename)[1].lower()
+        if self.config.allowed_extensions is not None and ext not in self.config.allowed_extensions:
+            raise UnsupportedOperationError(
+                _("File extension '%(ext)s' is not allowed.") % {"ext": ext or _("(none)")}
+            )
+        if ext and ext in self.config.blocked_extensions:
+            raise UnsupportedOperationError(
+                _("File extension '%(ext)s' is blocked.") % {"ext": ext}
+            )
+
+    def _unique_rel_path(self, parent_rel: str, name: str) -> str:
+        stem, ext = posixpath.splitext(name)
+        counter = 1
+        while True:
+            candidate_name = f"{stem} ({counter}){ext}"
+            candidate_rel = posixpath.join(parent_rel, candidate_name) if parent_rel else candidate_name
+            if not self._entry_exists(candidate_rel):
+                return candidate_rel
+            counter += 1
+
+    def _save_exact_bytes(self, rel_path: str, data: bytes, overwrite: bool) -> None:
+        if self.is_local_fs:
+            target = self._ensure_local_containment(rel_path)
+            if overwrite or not target.exists():
+                with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                    tmp.write(data)
+                    tmp_path = tmp.name
+                os.replace(tmp_path, target)
+                return
+        if overwrite and self.storage.exists(rel_path):
+            self.storage.delete(rel_path)
+        self.storage.save(rel_path, ContentFile(data))
+
+    def _save_uploaded_file(self, rel_path: str, uploaded, overwrite: bool) -> None:
+        if self.is_local_fs:
+            target = self._ensure_local_containment(rel_path)
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as tmp:
+                for chunk in uploaded.chunks():
+                    tmp.write(chunk)
+                tmp_path = tmp.name
+            os.replace(tmp_path, target)
+            return
+        if overwrite and self.storage.exists(rel_path):
+            self.storage.delete(rel_path)
+        self.storage.save(rel_path, uploaded)
+
+    def _delete_single(self, rel_path: str) -> None:
+        if self.is_local_fs:
+            target = self._ensure_local_containment(rel_path)
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+            return
+
+        if self._is_dir(rel_path):
+            dirs, files = self._list_raw_children(rel_path)
+            for f in files:
+                self.storage.delete(posixpath.join(rel_path, f))
+            for d in dirs:
+                self._delete_single(posixpath.join(rel_path, d))
+        elif self.storage.exists(rel_path):
+            self.storage.delete(rel_path)
+
+    def _move_single(self, src_rel: str, dst_rel: str, is_dir: bool) -> None:
+        if self.is_local_fs:
+            src_abs = self._ensure_local_containment(src_rel)
+            dst_abs = self._ensure_local_containment(dst_rel)
+            shutil.move(str(src_abs), str(dst_abs))
+            return
+        self._copy_single(src_rel, dst_rel, is_dir=is_dir)
+        self._delete_single(src_rel)
+
+    def _copy_single(self, src_rel: str, dst_rel: str, is_dir: bool) -> None:
+        if self.is_local_fs:
+            src_abs = self._ensure_local_containment(src_rel)
+            dst_abs = self._ensure_local_containment(dst_rel)
+            if is_dir:
+                shutil.copytree(src_abs, dst_abs)
+            else:
+                shutil.copy2(src_abs, dst_abs)
+            return
+
+        if is_dir:
+            dirs, files = self._list_raw_children(src_rel)
+            for f in files:
+                self._copy_single(
+                    posixpath.join(src_rel, f),
+                    posixpath.join(dst_rel, f),
+                    is_dir=False,
+                )
+            for d in dirs:
+                self._copy_single(
+                    posixpath.join(src_rel, d),
+                    posixpath.join(dst_rel, d),
+                    is_dir=True,
+                )
+            return
+
+        with self.storage.open(src_rel, "rb") as fh:
+            self.storage.save(dst_rel, ContentFile(fh.read()))

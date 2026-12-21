@@ -8,7 +8,7 @@ dynamic = ["version"]
 description = "File management plugin for G3W-SUITE"
 readme = "README.md"
 license = { text = "Mozilla Public License 2.0 (MPL 2.0)" }
-dependencies = ["Werkzeug==3.1.9"]
+dependencies = ["py7zr>=1.0,<2.0"]
 
 [tool.setuptools.packages.find]
 include = ["filemanager*"]

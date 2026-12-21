@@ -1,0 +1,712 @@
+# Italian translation for g3w-admin-filemanager (filemanager).
+# Copyright (C) 2026 Gis3w snc
+# This file is distributed under the same license as the filemanager package.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: filemanager 0.1.0\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-17 11:45+0100\n"
+"PO-Revision-Date: 2026-12-17 11:35+0100\n"
+"Last-Translator: Gis3w snc <info@gis3w.it>\n"
+"Language-Team: Italian <it@li.org>\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps.py:11 templates/filemanager/base.html:6
+#: templates/filemanager/browser.html:4 templates/filemanager/browser.html:9
+msgid "File Manager"
+msgstr "File Manager"
+
+#: permissions.py:38
+msgid "Authentication required."
+msgstr "Autenticazione richiesta."
+
+#: permissions.py:46
+msgid "Permission denied."
+msgstr "Permesso negato."
+
+#: permissions.py:49
+msgid "You do not have permission to access the file manager."
+msgstr "Non hai i permessi per accedere al file manager."
+
+#: service.py:89
+msgid "Path must be a string."
+msgstr "Il percorso deve essere una stringa."
+
+#: service.py:94
+msgid "Invalid path characters or absolute path."
+msgstr "Caratteri non validi nel percorso o percorso assoluto."
+
+#: service.py:103
+msgid "Path traversal segments are not allowed."
+msgstr "I segmenti di path traversal non sono consentiti."
+
+#: service.py:105
+msgid "Access to hidden entries is not allowed."
+msgstr "L'accesso a file o cartelle nascoste non è consentito."
+
+#: service.py:115
+msgid "Entry name must be a string."
+msgstr "Il nome dell'elemento deve essere una stringa."
+
+#: service.py:124
+msgid "Invalid file or folder name."
+msgstr "Nome di file o cartella non valido."
+
+#: service.py:126
+msgid "Hidden entry names are not allowed."
+msgstr "I nomi nascosti non sono consentiti."
+
+#: service.py:132
+msgid "Local filesystem path unavailable for this storage."
+msgstr "Percorso filesystem locale non disponibile per questo storage."
+
+#: service.py:147
+msgid "Path escapes configured root directory."
+msgstr "Il percorso esce dalla directory root configurata."
+
+#: service.py:161
+msgid "File manager is configured in read-only mode."
+msgstr "Il file manager è configurato in modalità sola lettura."
+
+#: service.py:273 service.py:296
+#, python-format
+msgid "Directory '%(path)s' does not exist."
+msgstr "La cartella '%(path)s' non esiste."
+
+#: service.py:277
+#, python-format
+msgid "'%(path)s' is not a directory."
+msgstr "'%(path)s' non è una cartella."
+
+#: service.py:390 service.py:415 service.py:446
+#, python-format
+msgid "Parent directory '%(path)s' does not exist."
+msgstr "La cartella padre '%(path)s' non esiste."
+
+#: service.py:394 service.py:419 service.py:502
+#, python-format
+msgid "'%(name)s' already exists."
+msgstr "'%(name)s' esiste già."
+
+#: service.py:402
+msgid "Creating empty directories requires a filesystem-backed storage."
+msgstr "La creazione di cartelle vuote richiede uno storage su filesystem locale."
+
+#: service.py:425
+msgid "File content exceeds maximum editable size."
+msgstr "Il contenuto del file supera la dimensione massima modificabile."
+
+#: service.py:440
+msgid "Conflict strategy must be rename, overwrite, or skip."
+msgstr "La strategia di conflitto deve essere rename, overwrite o skip."
+
+#: service.py:456
+#, python-format
+msgid "'%(name)s' exceeds maximum upload size (%(limit)s bytes)."
+msgstr "'%(name)s' supera la dimensione massima di caricamento (%(limit)s byte)."
+
+#: service.py:466
+#, python-format
+msgid "A folder named '%(name)s' already exists."
+msgstr "Esiste già una cartella chiamata '%(name)s'."
+
+#: service.py:489
+msgid "Cannot rename the root directory."
+msgstr "Impossibile rinominare la directory root."
+
+#: service.py:492 service.py:540 service.py:593 service.py:727
+#, python-format
+msgid "'%(path)s' does not exist."
+msgstr "'%(path)s' non esiste."
+
+#: service.py:519
+msgid "Transfer mode must be 'move' or 'copy'."
+msgstr "La modalità di trasferimento deve essere 'move' o 'copy'."
+
+#: service.py:522
+msgid "Conflict strategy must be 'fail', 'overwrite', or 'rename'."
+msgstr "La strategia di conflitto deve essere 'fail', 'overwrite' o 'rename'."
+
+#: service.py:528
+#, python-format
+msgid "Destination directory '%(path)s' does not exist."
+msgstr "La cartella di destinazione '%(path)s' non esiste."
+
+#: service.py:533
+msgid "No source paths provided."
+msgstr "Nessun percorso sorgente specificato."
+
+#: service.py:538
+msgid "Cannot move or copy the root directory."
+msgstr "Impossibile spostare o copiare la directory root."
+
+#: service.py:546
+#, python-format
+msgid "Cannot move '%(path)s' inside itself."
+msgstr "Impossibile spostare '%(path)s' dentro se stessa."
+
+#: service.py:549
+#, python-format
+msgid "Cannot copy '%(path)s' inside itself."
+msgstr "Impossibile copiare '%(path)s' dentro se stessa."
+
+#: service.py:563
+#, python-format
+msgid "'%(name)s' already exists in destination."
+msgstr "'%(name)s' esiste già nella destinazione."
+
+#: service.py:570
+#, python-format
+msgid "Type mismatch at destination for '%(name)s'."
+msgstr "Tipo incompatibile nella destinazione per '%(name)s'."
+
+#: service.py:587
+msgid "No paths provided for deletion."
+msgstr "Nessun percorso specificato per l'eliminazione."
+
+#: service.py:591
+msgid "Cannot delete the root directory."
+msgstr "Impossibile eliminare la directory root."
+
+#: service.py:609 service.py:646 service.py:671
+#, python-format
+msgid "File '%(path)s' does not exist."
+msgstr "Il file '%(path)s' non esiste."
+
+#: service.py:614 service.py:651
+#, python-format
+msgid "'%(name)s' is not an editable text file."
+msgstr "'%(name)s' non è un file di testo modificabile."
+
+#: service.py:620
+#, python-format
+msgid "'%(name)s' exceeds maximum editable size (%(limit)s bytes)."
+msgstr "'%(name)s' supera la dimensione massima modificabile (%(limit)s byte)."
+
+#: service.py:628
+#, python-format
+msgid "'%(name)s' appears to be a binary file."
+msgstr "'%(name)s' sembra essere un file binario."
+
+#: service.py:634
+#, python-format
+msgid "'%(name)s' is not valid UTF-8 text."
+msgstr "'%(name)s' non è un testo UTF-8 valido."
+
+#: service.py:657
+#, python-format
+msgid "Content exceeds maximum editable size (%(limit)s bytes)."
+msgstr "Il contenuto supera la dimensione massima modificabile (%(limit)s byte)."
+
+#: service.py:690
+msgid "Select at least one file or folder to zip."
+msgstr "Seleziona almeno un file o una cartella da comprimere in ZIP."
+
+#: service.py:699
+#, python-format
+msgid "Archive exceeds maximum file limit (%(limit)s)."
+msgstr "L'archivio supera il limite massimo di file (%(limit)s)."
+
+#: service.py:706
+#, python-format
+msgid "Archive exceeds maximum total size (%(limit)s bytes)."
+msgstr "L'archivio supera la dimensione totale massima (%(limit)s byte)."
+
+#: service.py:759
+#, python-format
+msgid "File extension '%(ext)s' is not allowed."
+msgstr "L'estensione '%(ext)s' non è consentita."
+
+#: service.py:759
+msgid "(none)"
+msgstr "(nessuna)"
+
+#: service.py:763
+#, python-format
+msgid "File extension '%(ext)s' is blocked."
+msgstr "L'estensione '%(ext)s' è bloccata."
+
+#: templates/filemanager/browser.html:10
+msgid "Graphical file and folder management"
+msgstr "Gestione grafica file e cartelle"
+
+#: templates/filemanager/includes/widget.html:9
+msgid "Back"
+msgstr "Indietro"
+
+#: templates/filemanager/includes/widget.html:12
+msgid "Parent folder"
+msgstr "Cartella superiore"
+
+#: templates/filemanager/includes/widget.html:15 views.py:46
+msgid "Refresh view"
+msgstr "Ricarica vista"
+
+#: templates/filemanager/includes/widget.html:17
+msgid "Refresh"
+msgstr "Ricarica"
+
+#: templates/filemanager/includes/widget.html:24
+#: templates/filemanager/includes/widget.html:26 views.py:47 views.py:63
+msgid "New folder"
+msgstr "Nuova cartella"
+
+#: templates/filemanager/includes/widget.html:28 views.py:48 views.py:67
+msgid "New text file"
+msgstr "Nuovo file di testo"
+
+#: templates/filemanager/includes/widget.html:30
+msgid "New file"
+msgstr "Nuovo file"
+
+#: templates/filemanager/includes/widget.html:32
+msgid "Upload or reload files"
+msgstr "Carica o ricarica file"
+
+#: templates/filemanager/includes/widget.html:34
+msgid "Upload"
+msgstr "Carica"
+
+#: templates/filemanager/includes/widget.html:41
+msgid "Open / Preview / Edit"
+msgstr "Apri / Anteprima / Modifica"
+
+#: templates/filemanager/includes/widget.html:43
+msgid "Open"
+msgstr "Apri"
+
+#: templates/filemanager/includes/widget.html:45
+msgid "Rename (F2)"
+msgstr "Rinomina (F2)"
+
+#: templates/filemanager/includes/widget.html:47 views.py:42 views.py:71
+#: views.py:97
+msgid "Rename"
+msgstr "Rinomina"
+
+#: templates/filemanager/includes/widget.html:49
+#: templates/filemanager/includes/widget.html:51
+msgid "Move"
+msgstr "Sposta"
+
+#: templates/filemanager/includes/widget.html:53
+#: templates/filemanager/includes/widget.html:55
+msgid "Copy"
+msgstr "Copia"
+
+#: templates/filemanager/includes/widget.html:57
+msgid "Download (ZIP if multiple or folder)"
+msgstr "Scarica (ZIP se multipli o cartella)"
+
+#: templates/filemanager/includes/widget.html:59 views.py:40 views.py:57
+msgid "Download"
+msgstr "Scarica"
+
+#: templates/filemanager/includes/widget.html:61
+msgid "Delete (Del)"
+msgstr "Elimina (Canc)"
+
+#: templates/filemanager/includes/widget.html:63 views.py:45
+msgid "Delete"
+msgstr "Elimina"
+
+#: templates/filemanager/includes/widget.html:72
+msgid "Search..."
+msgstr "Cerca..."
+
+#: templates/filemanager/includes/widget.html:74
+msgid "Sort by"
+msgstr "Ordina per"
+
+#: templates/filemanager/includes/widget.html:75 views.py:27
+msgid "Name"
+msgstr "Nome"
+
+#: templates/filemanager/includes/widget.html:76 views.py:28
+msgid "Size"
+msgstr "Dimensione"
+
+#: templates/filemanager/includes/widget.html:77 views.py:29
+msgid "Modified"
+msgstr "Modificato"
+
+#: templates/filemanager/includes/widget.html:79
+msgid "Reverse sort order"
+msgstr "Inverti ordine"
+
+#: templates/filemanager/includes/widget.html:82
+msgid "Switch Grid/List view"
+msgstr "Cambia vista Griglia/Lista"
+
+#: templates/filemanager/includes/widget.html:85
+msgid "Light/Dark theme"
+msgstr "Tema Chiaro/Scuro"
+
+#: templates/filemanager/includes/widget.html:93
+msgid "Breadcrumb"
+msgstr "Percorso"
+
+#: templates/filemanager/includes/widget.html:99 views.py:104
+msgid "Uploading..."
+msgstr "Caricamento..."
+
+#: templates/filemanager/includes/widget.html:109
+msgid "Folders"
+msgstr "Cartelle"
+
+#: templates/filemanager/includes/widget.html:117
+msgid "Drop files here to upload"
+msgstr "Rilascia qui i file da caricare"
+
+#: templates/filemanager/includes/widget.html:135
+msgid "Close (Esc)"
+msgstr "Chiudi (Esc)"
+
+#: views.py:24
+msgid "Request failed."
+msgstr "Richiesta non riuscita."
+
+#: views.py:25
+msgid "Operation failed."
+msgstr "Operazione non riuscita."
+
+#: views.py:26
+msgid "View refreshed."
+msgstr "Contenuto aggiornato."
+
+#: views.py:30 views.py:34
+msgid "Actions"
+msgstr "Azioni"
+
+#: views.py:31
+msgid "No items match your search."
+msgstr "Nessun elemento corrisponde alla ricerca."
+
+#: views.py:32
+msgid "Empty folder. Drag and drop files here or create a new folder."
+msgstr "Cartella vuota. Trascina qui dei file o crea una nuova cartella."
+
+#: views.py:33
+msgid "Folder"
+msgstr "Cartella"
+
+#: views.py:35
+#, python-brace-format
+msgid "{count} folders"
+msgstr "{count} cartelle"
+
+#: views.py:36
+#, python-brace-format
+msgid "{count} files"
+msgstr "{count} file"
+
+#: views.py:37
+#, python-brace-format
+msgid "{count} selected"
+msgstr "{count} selezionati"
+
+#: views.py:38
+msgid "Open / Edit"
+msgstr "Apri / Modifica"
+
+#: views.py:39
+msgid "Open / Preview"
+msgstr "Apri / Anteprima"
+
+#: views.py:41
+msgid "Download as ZIP"
+msgstr "Scarica come ZIP"
+
+#: views.py:43
+msgid "Move to..."
+msgstr "Sposta in..."
+
+#: views.py:44
+msgid "Copy to..."
+msgstr "Copia in..."
+
+#: views.py:49
+msgid "Upload files..."
+msgstr "Carica file..."
+
+#: views.py:50
+#, python-brace-format
+msgid "Uploading {count} file(s)..."
+msgstr "Caricamento di {count} file..."
+
+#: views.py:51
+#, python-brace-format
+msgid "Uploaded {uploaded} file(s)."
+msgstr "Caricati {uploaded} file."
+
+#: views.py:52
+#, python-brace-format
+msgid "Uploaded {uploaded} file(s) ({skipped} skipped)."
+msgstr "Caricati {uploaded} file ({skipped} saltati)."
+
+#: views.py:53
+msgid "Upload failed."
+msgstr "Errore durante il caricamento."
+
+#: views.py:54
+msgid "Invalid server response."
+msgstr "Risposta non valida dal server."
+
+#: views.py:55
+msgid "Network error during upload."
+msgstr "Errore di rete durante il caricamento."
+
+#: views.py:56
+msgid "Failed to build ZIP archive."
+msgstr "Errore durante la creazione dello ZIP."
+
+msgid "Extract here"
+msgstr "Estrai qui"
+
+msgid "Extract archive"
+msgstr "Estrai archivio"
+
+msgid "Extract '{name}' in its current folder?"
+msgstr "Estrarre '{name}' nella cartella corrente?"
+
+msgid "Overwrite existing files"
+msgstr "Sovrascrivi i file esistenti"
+
+msgid "Archive extracted."
+msgstr "Archivio estratto."
+
+#: views.py:58
+msgid "Download PDF"
+msgstr "Scarica PDF"
+
+#: views.py:59
+msgid "You have unsaved changes. Close anyway?"
+msgstr "Ci sono modifiche non salvate. Chiudere comunque?"
+
+#: views.py:60
+msgid "● Unsaved"
+msgstr "● Non salvato"
+
+#: views.py:61
+msgid "File saved."
+msgstr "File salvato."
+
+#: views.py:62
+msgid "Save (Ctrl+S)"
+msgstr "Salva (Ctrl+S)"
+
+#: views.py:64
+msgid "Folder name"
+msgstr "Nome cartella"
+
+#: views.py:65
+msgid "Create"
+msgstr "Crea"
+
+#: views.py:66
+msgid "Folder created."
+msgstr "Cartella creata."
+
+#: views.py:68
+msgid "File name (e.g. notes.txt, config.json)"
+msgstr "Nome file (es. note.txt, config.json)"
+
+#: views.py:69
+msgid "Create & open"
+msgstr "Crea e apri"
+
+#: views.py:70
+msgid "File created."
+msgstr "File creato."
+
+#: views.py:72
+msgid "New name"
+msgstr "Nuovo nome"
+
+#: views.py:73
+msgid "Item renamed."
+msgstr "Elemento rinominato."
+
+#: views.py:74
+msgid "Cancel"
+msgstr "Annulla"
+
+#: views.py:75
+msgid "Move items"
+msgstr "Sposta elementi"
+
+#: views.py:76
+msgid "Copy items"
+msgstr "Copia elementi"
+
+#: views.py:77
+#, python-brace-format
+msgid "Select destination folder for {count} item(s):"
+msgstr "Seleziona la cartella di destinazione per {count} element(o/i):"
+
+#: views.py:78
+msgid "If already exists in destination:"
+msgstr "Se esiste già nella destinazione:"
+
+#: views.py:79
+msgid "Stop"
+msgstr "Interrompi"
+
+#: views.py:80
+msgid "Auto-rename"
+msgstr "Rinomina automaticamente"
+
+#: views.py:81
+msgid "Overwrite"
+msgstr "Sovrascrivi"
+
+#: views.py:82
+msgid "Move here"
+msgstr "Sposta qui"
+
+#: views.py:83
+msgid "Copy here"
+msgstr "Copia qui"
+
+#: views.py:84
+msgid "Items moved."
+msgstr "Elementi spostati."
+
+#: views.py:85
+msgid "Items copied."
+msgstr "Elementi copiati."
+
+#: views.py:86
+msgid "Confirm deletion"
+msgstr "Conferma eliminazione"
+
+#: views.py:87
+#, python-brace-format
+msgid "Permanently delete {count} item(s)?"
+msgstr "Vuoi eliminare definitivamente {count} element(o/i)?"
+
+#: views.py:88
+msgid "folder and contents"
+msgstr "cartella e contenuto"
+
+#: views.py:89
+#, python-brace-format
+msgid "... and {count} more"
+msgstr "... e altri {count}"
+
+#: views.py:90
+msgid "Delete permanently"
+msgstr "Elimina definitivamente"
+
+#: views.py:91
+msgid "Deletion completed."
+msgstr "Eliminazione completata."
+
+#: views.py:92
+msgid "Upload files"
+msgstr "Carica file"
+
+#: views.py:93
+msgid "Destination:"
+msgstr "Destinazione:"
+
+#: views.py:94
+msgid "Drag & drop files here or click to select"
+msgstr "Trascina qui i file o clicca per selezionarli"
+
+#: views.py:95
+#, python-brace-format
+msgid "Max file size: {size}"
+msgstr "Dimensione massima file: {size}"
+
+#: views.py:96
+msgid "If a file already exists:"
+msgstr "Se un file esiste già:"
+
+#: views.py:98
+msgid "Overwrite / Reload"
+msgstr "Sovrascrivi / Ricarica"
+
+#: views.py:99
+msgid "Skip"
+msgstr "Salta"
+
+#: views.py:100
+#, python-brace-format
+msgid "Start upload ({count})"
+msgstr "Avvia caricamento ({count})"
+
+#: views.py:101
+msgid "Clear"
+msgstr "Svuota"
+
+#: views.py:102
+msgid "Close"
+msgstr "Chiudi"
+
+#: views.py:103
+msgid "Ready"
+msgstr "Pronto"
+
+#: views.py:105
+msgid "Uploaded"
+msgstr "Caricato"
+
+#: views.py:106
+msgid "Renamed"
+msgstr "Rinominato"
+
+#: views.py:107
+msgid "Overwritten"
+msgstr "Sovrascritto"
+
+#: views.py:108
+msgid "Skipped"
+msgstr "Saltato"
+
+#: views.py:109
+msgid "Error"
+msgstr "Errore"
+
+#: views.py:110
+msgid "Exceeds max size"
+msgstr "Supera la dimensione massima"
+
+#: views.py:111
+msgid "An upload is still in progress. Close anyway?"
+msgstr "Un caricamento è ancora in corso. Chiudere comunque?"
+
+#: views.py:112
+msgid "Remove"
+msgstr "Rimuovi"
+
+#: views.py:161
+msgid "Invalid JSON request body."
+msgstr "Corpo JSON della richiesta non valido."
+
+#: views.py:163
+msgid "JSON body must be an object."
+msgstr "Il corpo JSON deve essere un oggetto."
+
+#: views.py:220
+msgid "Invalid depth parameter."
+msgstr "Parametro depth non valido."
+
+#: views.py:244
+msgid "No files provided in 'files' field."
+msgstr "Nessun file inviato nel campo 'files'."
+
+#: views.py:321
+msgid "Action must be 'save' or 'create'."
+msgstr "L'azione deve essere 'save' o 'create'."
+
+#~ msgid "If exists: Rename"
+#~ msgstr "Se esiste: Rinomina"
+
+#~ msgid "If exists: Skip"
+#~ msgstr "Se esiste: Salta"

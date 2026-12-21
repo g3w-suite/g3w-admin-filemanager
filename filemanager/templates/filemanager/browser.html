@@ -1,0 +1,17 @@
+{% extends base_template %}
+{% load i18n %}
+
+{% block title %}{% trans "File Manager" %}{% endblock %}
+
+{% block page_header %}
+  {% if is_g3w_admin %}
+  <h1>
+    {% trans "File Manager" %}
+    <small>{% trans "Graphical file and folder management" %}</small>
+  </h1>
+  {% endif %}
+{% endblock %}
+
+{% block main_content %}
+  {% include "filemanager/includes/widget.html" %}
+{% endblock %}

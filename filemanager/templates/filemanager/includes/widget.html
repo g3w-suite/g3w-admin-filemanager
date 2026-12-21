@@ -1,0 +1,160 @@
+{% load static i18n %}
+<link rel="stylesheet" href="{% static 'filemanager/vendor/codemirror/lib/codemirror.css' %}">
+<link rel="stylesheet" href="{% static 'filemanager/css/filemanager.css' %}">
+{{ fb_config|json_script:"fb-config-data" }}
+
+<div class="fb-app" data-fb-app>
+  <!-- Top Toolbar -->
+  <div class="fb-toolbar">
+    <div class="fb-toolbar-group">
+      <button type="button" class="fb-btn" data-fb-action="back" title="{% trans 'Back' %}" disabled>
+        <span class="fb-icon" data-fb-icon="arrow-left"></span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="up" title="{% trans 'Parent folder' %}" disabled>
+        <span class="fb-icon" data-fb-icon="arrow-up"></span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="refresh" title="{% trans 'Refresh view' %}">
+        <span class="fb-icon" data-fb-icon="refresh"></span>
+        <span class="fb-btn-label">{% trans "Refresh" %}</span>
+      </button>
+    </div>
+
+    <div class="fb-toolbar-sep"></div>
+
+    <div class="fb-toolbar-group" data-fb-writable>
+      <button type="button" class="fb-btn fb-btn-primary" data-fb-action="mkdir" title="{% trans 'New folder' %}">
+        <span class="fb-icon" data-fb-icon="folder-plus"></span>
+        <span class="fb-btn-label">{% trans "New folder" %}</span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="newfile" title="{% trans 'New text file' %}">
+        <span class="fb-icon" data-fb-icon="file-plus"></span>
+        <span class="fb-btn-label">{% trans "New file" %}</span>
+      </button>
+      <button type="button" class="fb-btn fb-btn-primary" data-fb-action="upload" title="{% trans 'Upload or reload files' %}">
+        <span class="fb-icon" data-fb-icon="upload"></span>
+        <span class="fb-btn-label">{% trans "Upload" %}</span>
+      </button>
+    </div>
+
+    <div class="fb-toolbar-sep"></div>
+
+    <div class="fb-toolbar-group">
+      <button type="button" class="fb-btn" data-fb-action="open" data-fb-req="single" disabled title="{% trans 'Open / Preview / Edit' %}">
+        <span class="fb-icon" data-fb-icon="eye"></span>
+        <span class="fb-btn-label">{% trans "Open" %}</span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="rename" data-fb-req="single-write" disabled title="{% trans 'Rename (F2)' %}">
+        <span class="fb-icon" data-fb-icon="edit"></span>
+        <span class="fb-btn-label">{% trans "Rename" %}</span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="move" data-fb-req="any-write" disabled title="{% trans 'Move' %}">
+        <span class="fb-icon" data-fb-icon="move"></span>
+        <span class="fb-btn-label">{% trans "Move" %}</span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="copy" data-fb-req="any-write" disabled title="{% trans 'Copy' %}">
+        <span class="fb-icon" data-fb-icon="copy"></span>
+        <span class="fb-btn-label">{% trans "Copy" %}</span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="download" data-fb-req="any" disabled title="{% trans 'Download (ZIP if multiple or folder)' %}">
+        <span class="fb-icon" data-fb-icon="download"></span>
+        <span class="fb-btn-label">{% trans "Download" %}</span>
+      </button>
+      <button type="button" class="fb-btn fb-btn-danger" data-fb-action="delete" data-fb-req="any-write" disabled title="{% trans 'Delete (Del)' %}">
+        <span class="fb-icon" data-fb-icon="trash"></span>
+        <span class="fb-btn-label">{% trans "Delete" %}</span>
+      </button>
+    </div>
+
+    <div class="fb-toolbar-spacer"></div>
+
+    <div class="fb-toolbar-group">
+      <div class="fb-search-wrap">
+        <span class="fb-icon fb-search-icon" data-fb-icon="search"></span>
+        <input type="search" class="fb-input fb-search-input" data-fb-search aria-label="{% trans 'Search' %}" placeholder="{% trans 'Search...' %}">
+      </div>
+      <select class="fb-select" data-fb-sort-by title="{% trans 'Sort by' %}">
+        <option value="name">{% trans "Name" %}</option>
+        <option value="size">{% trans "Size" %}</option>
+        <option value="modified">{% trans "Modified" %}</option>
+        <option value="actions">{% trans "Actions" %}</option>
+      </select>
+      <button type="button" class="fb-btn" data-fb-action="toggle-order" title="{% trans 'Reverse sort order' %}">
+        <span class="fb-icon" data-fb-icon="sort"></span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="toggle-view" title="{% trans 'Switch Grid/List view' %}">
+        <span class="fb-icon" data-fb-icon="grid"></span>
+      </button>
+      <button type="button" class="fb-btn" data-fb-action="toggle-theme" title="{% trans 'Light/Dark theme' %}">
+        <span class="fb-icon" data-fb-icon="moon"></span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Breadcrumb & Status Bar -->
+  <div class="fb-subbar">
+    <nav class="fb-breadcrumbs" aria-label="{% trans 'Breadcrumb' %}" data-fb-breadcrumbs></nav>
+    <div class="fb-status" data-fb-status></div>
+  </div>
+
+  <!-- Upload Progress Banner -->
+  <div class="fb-upload-progress" data-fb-upload-progress hidden>
+    <span class="fb-upload-label" data-fb-upload-label>{% trans "Uploading..." %}</span>
+    <div class="fb-progress-track">
+      <div class="fb-progress-bar" data-fb-upload-bar></div>
+    </div>
+    <span class="fb-upload-pct" data-fb-upload-pct>0%</span>
+  </div>
+
+  <!-- Main Workspace -->
+  <div class="fb-workspace">
+    <aside class="fb-sidebar">
+      <div class="fb-sidebar-header">{% trans "Folders" %}</div>
+      <div class="fb-tree" data-fb-tree></div>
+    </aside>
+
+    <main class="fb-main" data-fb-dropzone>
+      <div class="fb-drop-overlay" data-fb-drop-overlay hidden>
+        <div class="fb-drop-box">
+          <span class="fb-icon fb-icon-lg" data-fb-icon="upload"></span>
+          <p class="fb-drop-title">{% trans "Drop files here to upload" %}</p>
+          <span class="fb-drop-target" data-fb-drop-target></span>
+        </div>
+      </div>
+
+      <div class="fb-entries fb-view-list" data-fb-entries></div>
+    </main>
+  </div>
+
+  <!-- Context Menu -->
+  <div class="fb-context-menu" data-fb-context-menu hidden></div>
+
+  <!-- Modal Backdrop -->
+  <div class="fb-modal-backdrop" data-fb-modal hidden>
+    <div class="fb-modal-dialog" data-fb-modal-dialog role="dialog" aria-modal="true">
+      <div class="fb-modal-header">
+        <h3 class="fb-modal-title" data-fb-modal-title></h3>
+        <div class="fb-modal-header-actions" data-fb-modal-header-actions></div>
+        <button type="button" class="fb-btn fb-modal-close" data-fb-modal-close title="{% trans 'Close (Esc)' %}">&times;</button>
+      </div>
+      <div class="fb-modal-body" data-fb-modal-body></div>
+      <div class="fb-modal-footer" data-fb-modal-footer></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="fb-toasts" data-fb-toasts></div>
+</div>
+
+<script defer src="{% static 'filemanager/vendor/codemirror/lib/codemirror.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/xml/xml.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/javascript/javascript.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/css/css.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/htmlmixed/htmlmixed.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/markdown/markdown.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/python/python.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/shell/shell.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/sql/sql.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/toml/toml.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/yaml/yaml.js' %}"></script>
+<script defer src="{% static 'filemanager/vendor/codemirror/mode/properties/properties.js' %}"></script>
+<script defer src="{% static 'filemanager/js/filemanager.js' %}"></script>
