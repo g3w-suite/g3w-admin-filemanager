@@ -13,7 +13,6 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured
 from django.core.files.storage import FileSystemStorage
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import transaction
 from django.template import Context, Template
 from django.test import Client, RequestFactory, override_settings
 from django.urls import include, path, resolve, reverse
@@ -42,14 +41,6 @@ def isolated_api(context):
     context.add_cleanup(directory.cleanup)
     context.root = Path(directory.name)
     enable_settings(context, FILEMANAGER_ROOT_PATH=str(context.root), FILEMANAGER_G3W_MODE=False)
-    atomic = transaction.atomic()
-    atomic.__enter__()
-
-    def rollback():
-        transaction.set_rollback(True)
-        atomic.__exit__(None, None, None)
-
-    context.add_cleanup(rollback)
     user = get_user_model()
     context.users = {
         "staff": user.objects.create_user(username="staff", is_staff=True),
@@ -141,7 +132,7 @@ def localized_home(context):
     urls = ModuleType("localized_filemanager_urls")
     urls.urlpatterns = i18n_patterns(path("filemanager/", include("filemanager.urls")))
     urls.urlpatterns += [path("filemanager/", include("filemanager.apiurls"))]
-    enable_settings(context, ROOT_URLCONF=urls)
+    enable_settings(context, ROOT_URLCONF=urls, FILEMANAGER_BASE_TEMPLATE="filemanager/base.html")
     context.language = "en"
 
 
